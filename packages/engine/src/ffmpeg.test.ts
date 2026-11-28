@@ -54,7 +54,7 @@ describe('ffmpeg resolution and process helpers', () => {
     expect(isFfmpegAvailable()).toBe(true);
     const info = getFfmpegInfo();
     expect(info.path.length).toBeGreaterThan(0);
-    expect(info.version).toMatch(/^\d+\.\d+/);
+    expect(info.version).toMatch(/^n?\d+\.\d+/);
     expect(['env', 'bundled', 'path']).toContain(info.source);
   });
 

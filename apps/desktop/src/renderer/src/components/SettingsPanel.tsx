@@ -224,6 +224,10 @@ export function SettingsPanel({
           Video, audio and images never leave this machine. Only the prompt text, asset labels, timeline summary and the
           skills you enable are sent to the model you choose.
         </div>
+        <div className="hint">
+          Have Claude Pro, ChatGPT Plus or Gemini CLI? Connect them officially without extra API keys via{' '}
+          <span className="mono">editbay-mcp</span>.
+        </div>
       </Section>
     </div>
   );

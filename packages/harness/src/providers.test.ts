@@ -399,10 +399,12 @@ describe('provider registry', () => {
       'lmstudio',
       'ollama',
       'openai',
+      'opencode-go',
       'openrouter',
+      'xai',
     ]);
     const ids = listProviderMetadata().map((item) => item.id);
-    expect(ids).toEqual(['openrouter', 'openai', 'anthropic', 'gemini', 'groq', 'lmstudio', 'ollama']);
+    expect(ids).toEqual(['openrouter', 'opencode-go', 'xai', 'openai', 'anthropic', 'gemini', 'groq', 'lmstudio', 'ollama']);
     expect(listProviderMetadata().find((item) => item.id === 'lmstudio')?.requiresApiKey).toBe(false);
   });
 

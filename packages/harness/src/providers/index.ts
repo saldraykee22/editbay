@@ -25,6 +25,20 @@ export const PROVIDER_METADATA: readonly ProviderMetadata[] = [
     defaultModel: 'openrouter/auto',
   },
   {
+    id: 'opencode-go',
+    label: 'OpenCode Go',
+    requiresApiKey: true,
+    defaultBaseUrl: 'https://opencode.ai/zen/go/v1',
+    defaultModel: 'deepseek-v4.1-flash',
+  },
+  {
+    id: 'xai',
+    label: 'xAI (Grok)',
+    requiresApiKey: true,
+    defaultBaseUrl: 'https://api.x.ai/v1',
+    defaultModel: 'grok-3',
+  },
+  {
     id: 'openai',
     label: 'OpenAI',
     requiresApiKey: true,
@@ -76,6 +90,22 @@ export const openrouterProvider: Provider = createOpenAICompatibleProvider({
   defaultModel: 'openrouter/auto',
 });
 
+export const opencodeGoProvider: Provider = createOpenAICompatibleProvider({
+  id: 'opencode-go',
+  label: 'OpenCode Go',
+  requiresApiKey: true,
+  defaultBaseUrl: 'https://opencode.ai/zen/go/v1',
+  defaultModel: 'deepseek-v4.1-flash',
+});
+
+export const xaiProvider: Provider = createOpenAICompatibleProvider({
+  id: 'xai',
+  label: 'xAI (Grok)',
+  requiresApiKey: true,
+  defaultBaseUrl: 'https://api.x.ai/v1',
+  defaultModel: 'grok-3',
+});
+
 export const groqProvider: Provider = createOpenAICompatibleProvider({
   id: 'groq',
   label: 'Groq',
@@ -103,6 +133,8 @@ export const ollamaProvider: Provider = createOpenAICompatibleProvider({
 /** Provider instances keyed by id. */
 export const PROVIDERS: Readonly<Record<string, Provider>> = {
   openrouter: openrouterProvider,
+  'opencode-go': opencodeGoProvider,
+  xai: xaiProvider,
   openai: openaiProvider,
   anthropic: anthropicProvider,
   gemini: geminiProvider,
