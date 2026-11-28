@@ -32,6 +32,7 @@ const app = await electron.launch({
 
 const page = await app.firstWindow();
 await page.setViewportSize({ width: 1280, height: 800 });
+await page.waitForSelector('.composer');
 await page.evaluate(() => {
   localStorage.setItem(
     'editbay.settings.v1',
@@ -46,7 +47,8 @@ await page.evaluate(() => {
   );
 });
 await page.reload();
-await page.waitForTimeout(1600);
+await page.waitForSelector('.composer');
+await page.waitForTimeout(1400);
 
 let frameIndex = 0;
 async function snap(repeat = 1) {

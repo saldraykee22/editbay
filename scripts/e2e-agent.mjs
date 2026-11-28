@@ -19,6 +19,7 @@ const app = await electron.launch({
   env: { ...process.env, EDITBAY_FAKE_LLM: '1' },
 });
 const page = await app.firstWindow();
+await page.waitForSelector('.composer');
 await page.evaluate(() => {
   localStorage.setItem(
     'editbay.settings.v1',
@@ -33,7 +34,8 @@ await page.evaluate(() => {
   );
 });
 await page.reload();
-await page.waitForTimeout(1600);
+await page.waitForSelector('.composer');
+await page.waitForTimeout(1400);
 
 const before = await page.evaluate(() => document.body.innerText);
 
