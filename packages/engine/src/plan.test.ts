@@ -124,22 +124,25 @@ describe('timing', () => {
     expect(timeline.durationMs).toBe(3500);
   });
 
-  it('reports project duration including trailing audio', () => {
+  it('skips an audio clip that starts after the project ends', () => {
     const project = makeProject({
       clips: [makeClip('c1', 'a1', { outMs: 1000 })],
       audioClips: [makeClip('c2', 'a3', { startMs: 2000, outMs: 3000 })],
       assets: [makeAsset('a1'), makeAsset('a3', 'audio')],
     });
-    expect(planFor(project).durationMs).toBe(5000);
+    const plan = planFor(project);
+    expect(plan.durationMs).toBe(1000);
+    expect(plan.inputs).toEqual(['C:/media/a1.mp4']);
+    expect(plan.warnings.some((warning) => warning.includes('after the project ends'))).toBe(true);
   });
 
-  it('ignores muted audio tracks when measuring project duration', () => {
+  it('measures the project by its picture, not by a long music bed', () => {
     const project = makeProject({
       clips: [makeClip('c1', 'a1', { outMs: 5000 })],
       audioClips: [makeClip('c2', 'a3', { outMs: 60_000 })],
       assets: [makeAsset('a1'), makeAsset('a3', 'audio')],
     });
-    expect(projectDurationMs(project)).toBe(60_000);
+    expect(projectDurationMs(project)).toBe(5000);
 
     const audioTrack = project.tracks.find((track) => track.kind === 'audio');
     expect(audioTrack).toBeDefined();
@@ -282,7 +285,7 @@ describe('buildRenderPlan: video', () => {
     expect(plan.filterGraph).toContain('rotate=0.174533');
     expect(plan.filterGraph).toContain('colorchannelmixer=aa=0.5');
     expect(plan.filterGraph).toContain('color=c=black:s=1080x1920');
-    expect(plan.filterGraph).toContain('overlay=x=(main_w-overlay_w)/2+108:y=(main_h-overlay_h)/2+-96');
+    expect(plan.filterGraph).toContain('overlay=x=(main_w-overlay_w)/2+108:y=(main_h-overlay_h)/2-96');
   });
 
   it('converts to rgba before scaling and rounds odd scaled sizes to even', () => {
@@ -522,7 +525,7 @@ describe('buildRenderPlan: audio', () => {
 
   it('delays audio-track clips and applies fades', () => {
     const project = makeProject({
-      clips: [makeClip('c1', 'a1', { outMs: 1000 })],
+      clips: [makeClip('c1', 'a1', { outMs: 2000 })],
       assets: [makeAsset('a1'), makeAsset('a3', 'audio')],
       audioClips: [
         makeClip('c2', 'a3', {
@@ -581,19 +584,117 @@ describe('buildRenderPlan: audio', () => {
         ],
       }),
     );
-    expect(plan.filterGraph).toContain('afade=t=in:st=0.000:d=0.500');
-    // A fade-out as long as the clip is legal: 2s fade starting at 0.
-    expect(plan.filterGraph).toContain('afade=t=out:st=0.000:d=2.000');
+    // fadeInMs (500) + fadeOutMs (2000) > duration (2000) -> scaled proportionally to 400ms and 1600ms
+    expect(plan.filterGraph).toContain('afade=t=in:st=0.000:d=0.400');
+    expect(plan.filterGraph).toContain('afade=t=out:st=0.400:d=1.600');
+  });
+
+  it('scales down overlapping audio fades proportionally when fadeIn + fadeOut exceeds duration', () => {
+    const project = makeProject({
+      assets: [makeAsset('a1'), makeAsset('a3', 'audio')],
+      clips: [makeClip('c1', 'a1', { outMs: 2000 })],
+      audioClips: [
+        makeClip('c2', 'a3', { outMs: 800, audioFadeInMs: 500, audioFadeOutMs: 500 }),
+      ],
+    });
+    const plan = planFor(project);
+    // 500 + 500 = 1000 > 800 -> scaled to 400ms and 400ms
+    expect(plan.filterGraph).toContain('afade=t=in:st=0.000:d=0.400');
+    expect(plan.filterGraph).toContain('afade=t=out:st=0.400:d=0.400');
   });
 
   it('applies a full-length fade-out on an audio-track clip', () => {
     const project = makeProject({
       assets: [makeAsset('a1'), makeAsset('a3', 'audio')],
-      clips: [makeClip('c1', 'a1', { outMs: 1000 })],
+      clips: [makeClip('c1', 'a1', { outMs: 2000 })],
       audioClips: [makeClip('c2', 'a3', { outMs: 1200, audioFadeOutMs: 1200 })],
     });
     const plan = planFor(project);
     expect(plan.filterGraph).toContain('afade=t=out:st=0.000:d=1.200');
+  });
+
+  it('leaves a music bed that ends before the picture untouched', () => {
+    const project = makeProject({
+      assets: [makeAsset('a1'), makeAsset('a3', 'audio')],
+      clips: [makeClip('c1', 'a1', { outMs: 7000 })],
+      audioClips: [makeClip('c2', 'a3', { outMs: 3000 })],
+    });
+    const plan = planFor(project);
+    expect(plan.durationMs).toBe(7000);
+    expect(plan.filterGraph).toContain('atrim=start=0.000:end=3.000');
+    expect(plan.filterGraph).not.toContain('afade=t=out');
+    expect(plan.filterGraph).not.toContain('afade=t=in');
+  });
+
+  it('cuts a music bed at the project end with a 300 ms fade-out', () => {
+    const project = makeProject({
+      assets: [makeAsset('a1'), makeAsset('a3', 'audio')],
+      clips: [makeClip('c1', 'a1', { outMs: 7000 })],
+      audioClips: [makeClip('c2', 'a3', { outMs: 30_000 })],
+    });
+    const plan = planFor(project);
+    expect(plan.durationMs).toBe(7000);
+    expect(argAfter(plan, '-t')).toBe('7.000');
+    // The cut keeps the matching source span and ramps out over the last 300 ms.
+    expect(plan.filterGraph).toContain('atrim=start=0.000:end=7.000');
+    expect(plan.filterGraph).toContain('afade=t=out:st=6.700:d=0.300');
+  });
+
+  it('keeps a longer explicit fade-out when the music is cut', () => {
+    const project = makeProject({
+      assets: [makeAsset('a1'), makeAsset('a3', 'audio')],
+      clips: [makeClip('c1', 'a1', { outMs: 7000 })],
+      audioClips: [makeClip('c2', 'a3', { outMs: 30_000, audioFadeOutMs: 1500 })],
+    });
+    expect(planFor(project).filterGraph).toContain('afade=t=out:st=5.500:d=1.500');
+  });
+
+  it('crossfades clip audio across a transition', () => {
+    const project = makeProject({
+      clips: [
+        makeClip('c1', 'a1', { outMs: 2000, transitionOut: { id: 't1', type: 'fade', durationMs: 500 } }),
+        makeClip('c2', 'a2', { outMs: 2000 }),
+      ],
+    });
+    const plan = planFor(project);
+    // The outgoing clip fades out over the overlap (1.5s..2.0s)…
+    expect(plan.filterGraph).toContain(
+      '[0:a]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,volume=1,afade=t=out:st=1.500:d=0.500',
+    );
+    // …while the incoming clip is delayed to the xfade offset and fades in there.
+    expect(plan.filterGraph).toContain(
+      '[1:a]atrim=start=0.000:end=2.000,asetpts=PTS-STARTPTS,volume=1,adelay=1500|1500,afade=t=in:st=1.500:d=0.500',
+    );
+  });
+
+  it('lets an explicit fade longer than the transition win', () => {
+    const project = makeProject({
+      clips: [
+        makeClip('c1', 'a1', {
+          outMs: 2000,
+          audioFadeOutMs: 900,
+          transitionOut: { id: 't1', type: 'fade', durationMs: 500 },
+        }),
+        makeClip('c2', 'a2', { outMs: 2000, audioFadeInMs: 800 }),
+      ],
+    });
+    const plan = planFor(project);
+    expect(plan.filterGraph).toContain('afade=t=out:st=1.100:d=0.900');
+    expect(plan.filterGraph).toContain('adelay=1500|1500,afade=t=in:st=1.500:d=0.800');
+  });
+
+  it('does not invent audio filters for a silent clip in a transition', () => {
+    const project = makeProject({
+      assets: [makeAsset('a1', 'video', { hasAudio: false }), makeAsset('a2')],
+      clips: [
+        makeClip('c1', 'a1', { outMs: 2000, transitionOut: { id: 't1', type: 'fade', durationMs: 500 } }),
+        makeClip('c2', 'a2', { outMs: 2000 }),
+      ],
+    });
+    const plan = planFor(project);
+    expect(plan.filterGraph).not.toContain('[0:a]');
+    expect(plan.filterGraph).toContain('adelay=1500|1500,afade=t=in:st=1.500:d=0.500');
+    expect(plan.filterGraph).not.toContain('afade=t=out');
   });
 
   it('skips silent video assets on audio tracks instead of referencing [N:a]', () => {
@@ -691,11 +792,100 @@ describe('buildRenderPlan: validation', () => {
     expect(() => buildRenderPlan(project, { assetPaths: {} })).toThrow(/Asset "A1.mp4"/);
   });
 
-  it('warns instead of failing for overlay tracks', () => {
-    const project = makeProject();
-    project.tracks.push({ id: 'ot', kind: 'overlay', clips: [makeClip('o1', 'a2')], items: [] });
+  it('composites overlay tracks above the video and below text', () => {
+    const project = makeProject({
+      assets: [
+        makeAsset('a1'),
+        makeAsset('logo', 'image', { width: 200, height: 200, durationMs: 1000 }),
+      ],
+      textItems: [makeText('t1')],
+    });
+    project.tracks.push({
+      id: 'ot',
+      kind: 'overlay',
+      clips: [
+        makeClip('o1', 'logo', {
+          inMs: 0,
+          outMs: 1000,
+          startMs: 1000,
+          transform: { x: 0.35, y: -0.4, scale: 0.2, rotation: 0, opacity: 0.5 },
+        }),
+      ],
+      items: [],
+    });
+
     const plan = planFor(project);
-    expect(plan.warnings.some((warning) => warning.includes('Overlay tracks'))).toBe(true);
+    const graph = plan.filterGraph;
+
+    // 20% of the 1080px canvas, aspect kept, even pixels.
+    expect(graph).toContain('scale=w=216:h=-2');
+    expect(graph).toContain('colorchannelmixer=aa=0.5');
+    expect(graph).toContain(
+      "overlay=x=(main_w-overlay_w)/2+378:y=(main_h-overlay_h)/2-768:enable='between(t,1.000,2.000)'",
+    );
+    // Images are looped with an explicit duration limit.
+    expect(plan.args).toContain('-loop');
+    // Overlay layers come after the base picture and before drawtext.
+    expect(graph.indexOf('overlay=x=(main_w-overlay_w)/2+378')).toBeLessThan(
+      graph.indexOf('drawtext='),
+    );
+    expect(plan.warnings.some((warning) => warning.includes('not composited'))).toBe(false);
+  });
+
+  it('rebases a video overlay with setpts and warns about its audio', () => {
+    const project = makeProject({ assets: [makeAsset('a1'), makeAsset('pip')] });
+    project.tracks.push({
+      id: 'ot',
+      kind: 'overlay',
+      clips: [makeClip('o1', 'pip', { inMs: 500, outMs: 2000, startMs: 1500 })],
+      items: [],
+    });
+
+    const plan = planFor(project);
+    expect(plan.filterGraph).toContain('setpts=PTS-STARTPTS+1.500/TB');
+    expect(plan.filterGraph).toContain(
+      "enable='between(t,1.500,3.000)'",
+    );
+    expect(plan.warnings.some((warning) => warning.includes('Audio of overlay clip o1'))).toBe(true);
+  });
+
+  it('applies speed adjustment to video overlay clips', () => {
+    const project = makeProject({ assets: [makeAsset('a1'), makeAsset('pip')] });
+    project.tracks.push({
+      id: 'ot',
+      kind: 'overlay',
+      clips: [makeClip('o1', 'pip', { inMs: 0, outMs: 4000, startMs: 1500, speed: 2 })],
+      items: [],
+    });
+
+    const plan = planFor(project);
+    expect(plan.filterGraph).toContain('setpts=(PTS-STARTPTS)/2+1.500/TB');
+    expect(plan.filterGraph).toContain("enable='between(t,1.500,3.500)'");
+  });
+
+  it('pads the main video track when text extends beyond video duration', () => {
+    const project = makeProject({
+      clips: [makeClip('c1', 'a1', { inMs: 0, outMs: 2000 })],
+      textItems: [makeText('t1', { startMs: 0, durationMs: 4000 })],
+    });
+    const plan = planFor(project);
+    expect(plan.filterGraph).toContain('tpad=stop_mode=clone:stop_duration=2.000');
+    expect(plan.durationMs).toBe(4000);
+  });
+
+  it('skips an overlay clip whose asset is audio', () => {
+    const project = makeProject({
+      assets: [makeAsset('a1'), makeAsset('sound', 'audio')],
+    });
+    project.tracks.push({
+      id: 'ot',
+      kind: 'overlay',
+      clips: [makeClip('o1', 'sound')],
+      items: [],
+    });
+    const plan = planFor(project);
+    expect(plan.filterGraph).not.toContain('colorchannelmixer');
+    expect(plan.warnings.some((warning) => warning.includes('uses audio asset'))).toBe(true);
   });
 
   it('rejects an audio asset on a video track', () => {

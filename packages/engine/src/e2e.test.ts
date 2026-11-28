@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_TEXT_STYLE } from '@editbay/core';
+import { applyCommand, createEmptyProject } from '@editbay/core';
 import type { Asset, Clip, Project, Track } from '@editbay/core';
 import { availableVideoEncoders, selectVideoEncoder, videoEncoderArgs } from './encoder';
 import { exportProject } from './export';
@@ -38,9 +39,14 @@ interface Fixtures {
   dir: string;
   red: { path: string; probe: ProbeResult };
   blue: { path: string; probe: ProbeResult };
+  blueLong: { path: string; probe: ProbeResult };
+  logo: { path: string; probe: ProbeResult };
   music: { path: string; probe: ProbeResult };
   image: { path: string; probe: ProbeResult };
   tall: { path: string; probe: ProbeResult };
+  longRed: { path: string; probe: ProbeResult };
+  longBlue: { path: string; probe: ProbeResult };
+  longMusic: { path: string; probe: ProbeResult };
 }
 
 let fixtures: Fixtures | undefined;
@@ -158,6 +164,16 @@ function assetPathsOf(project: Project): Record<string, string> {
 
 /** Center pixel of a frame as RGB, decoded through ffmpeg rawvideo. */
 async function centerPixel(filePath: string, atMs: number): Promise<[number, number, number]> {
+  return pixelAt(filePath, atMs, CANVAS.width / 2, CANVAS.height / 2);
+}
+
+/** RGB of one canvas pixel in a frame, decoded through ffmpeg rawvideo. */
+async function pixelAt(
+  filePath: string,
+  atMs: number,
+  pixelX: number,
+  pixelY: number,
+): Promise<[number, number, number]> {
   const result = await runCommandBuffer(resolveFfmpeg(), [
     '-hide_banner',
     '-loglevel',
@@ -176,8 +192,8 @@ async function centerPixel(filePath: string, atMs: number): Promise<[number, num
   ]);
   expect(result.code).toBe(0);
   expect(result.stdout.length).toBe(CANVAS.width * CANVAS.height * 3);
-  const x = Math.floor(CANVAS.width / 2);
-  const y = Math.floor(CANVAS.height / 2);
+  const x = Math.min(CANVAS.width - 1, Math.max(0, Math.round(pixelX)));
+  const y = Math.min(CANVAS.height - 1, Math.max(0, Math.round(pixelY)));
   const offset = (y * CANVAS.width + x) * 3;
   return [result.stdout[offset] ?? -1, result.stdout[offset + 1] ?? -1, result.stdout[offset + 2] ?? -1];
 }
@@ -187,9 +203,14 @@ suite('engine e2e (real ffmpeg)', () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'editbay-engine-e2e-'));
     const redPath = path.join(dir, 'red.mp4');
     const bluePath = path.join(dir, 'blue.mp4');
+    const blueLongPath = path.join(dir, 'blue-long.mp4');
+    const logoPath = path.join(dir, 'logo.png');
     const musicPath = path.join(dir, 'music.m4a');
     const imagePath = path.join(dir, 'still.png');
     const tallPath = path.join(dir, 'tall.mp4');
+    const longRedPath = path.join(dir, 'long-red.mp4');
+    const longBluePath = path.join(dir, 'long-blue.mp4');
+    const longMusicPath = path.join(dir, 'long-music.m4a');
 
     await runFfmpeg([
       '-y',
@@ -245,6 +266,33 @@ suite('engine e2e (real ffmpeg)', () => {
       '-f',
       'lavfi',
       '-i',
+      'color=c=blue:s=320x240:r=30:d=3',
+      ...fixtureEncodeArgs(320, 240),
+      '-pix_fmt',
+      'yuv420p',
+      blueLongPath,
+    ]);
+    await runFfmpeg([
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=red:s=200x200',
+      '-frames:v',
+      '1',
+      logoPath,
+    ]);
+    await runFfmpeg([
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
       'sine=frequency=220:sample_rate=48000:duration=1.5',
       '-c:a',
       'aac',
@@ -279,21 +327,97 @@ suite('engine e2e (real ffmpeg)', () => {
       tallPath,
     ]);
 
-    const [redProbe, blueProbe, musicProbe, imageProbe, tallProbe] = await Promise.all([
-      probeMedia(redPath),
-      probeMedia(bluePath),
-      probeMedia(musicPath),
-      probeMedia(imagePath),
-      probeMedia(tallPath),
+    const [redProbe, blueProbe, blueLongProbe, logoProbe, musicProbe, imageProbe, tallProbe] =
+      await Promise.all([
+        probeMedia(redPath),
+        probeMedia(bluePath),
+        probeMedia(blueLongPath),
+        probeMedia(logoPath),
+        probeMedia(musicPath),
+        probeMedia(imagePath),
+        probeMedia(tallPath),
+      ]);
+
+    // 3 s + 3 s picture with a 0.5 s crossfade and a 10 s music bed: the export
+    // must stop at the picture (5.5 s) instead of trailing the music.
+    await runFfmpeg([
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=red:s=320x240:r=30:d=3',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:sample_rate=48000:duration=3',
+      ...fixtureEncodeArgs(320, 240),
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '128k',
+      '-shortest',
+      longRedPath,
+    ]);
+    await runFfmpeg([
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=blue:s=320x240:r=30:d=3',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=660:sample_rate=48000:duration=3',
+      ...fixtureEncodeArgs(320, 240),
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '128k',
+      '-shortest',
+      longBluePath,
+    ]);
+    await runFfmpeg([
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=220:sample_rate=48000:duration=10',
+      '-c:a',
+      'aac',
+      longMusicPath,
+    ]);
+
+    const [longRedProbe, longBlueProbe, longMusicProbe] = await Promise.all([
+      probeMedia(longRedPath),
+      probeMedia(longBluePath),
+      probeMedia(longMusicPath),
     ]);
 
     fixtures = {
       dir,
       red: { path: redPath, probe: redProbe },
       blue: { path: bluePath, probe: blueProbe },
+      blueLong: { path: blueLongPath, probe: blueLongProbe },
+      logo: { path: logoPath, probe: logoProbe },
       music: { path: musicPath, probe: musicProbe },
       image: { path: imagePath, probe: imageProbe },
       tall: { path: tallPath, probe: tallProbe },
+      longRed: { path: longRedPath, probe: longRedProbe },
+      longBlue: { path: longBluePath, probe: longBlueProbe },
+      longMusic: { path: longMusicPath, probe: longMusicProbe },
     };
   });
 
@@ -373,6 +497,74 @@ suite('engine e2e (real ffmpeg)', () => {
     expect(r2).toBeLessThanOrEqual(40);
     expect(g2).toBeLessThanOrEqual(40);
     expect(Math.abs(b2 - 255)).toBeLessThanOrEqual(40);
+  });
+
+  it('stops at the picture with a 10 s music bed (no black tail)', async () => {
+    const f = fixture();
+    const red = videoAsset('long-red', f.longRed.path, f.longRed.probe, 'Long red');
+    const blue = videoAsset('long-blue', f.longBlue.path, f.longBlue.probe, 'Long blue');
+    const music: Asset = {
+      id: 'long-music',
+      kind: 'audio',
+      uri: f.longMusic.path,
+      label: 'Long music',
+      durationMs: f.longMusic.probe.durationMs,
+      hasAudio: f.longMusic.probe.hasAudio,
+    };
+
+    const project: Project = {
+      schemaVersion: 2,
+      id: 'no-tail',
+      name: 'No black tail',
+      canvas: CANVAS,
+      assets: [red, blue, music],
+      tracks: [
+        {
+          id: 'video',
+          kind: 'video',
+          clips: [
+            makeClip('long-red-clip', 'long-red', {
+              inMs: 0,
+              outMs: 3000,
+              transitionOut: { id: 'tr-fade', type: 'fade', durationMs: 500 },
+            }),
+            makeClip('long-blue-clip', 'long-blue', { inMs: 0, outMs: 3000 }),
+          ],
+          items: [],
+        },
+        {
+          id: 'audio',
+          kind: 'audio',
+          clips: [makeClip('long-music-clip', 'long-music', { inMs: 0, outMs: 10_000, startMs: 0, volume: 0.5 })],
+          items: [],
+        },
+      ],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const outPath = path.join(f.dir, 'no-tail.mp4');
+    const plan = buildRenderPlan(project, {
+      assetPaths: assetPathsOf(project),
+      quality: 'draft',
+      outPath,
+      textFileDir: f.dir,
+    });
+    // 3000 + 3000 - 500 ms of transition; the music is cut at that point.
+    expect(plan.durationMs).toBe(5500);
+    expect(plan.args[plan.args.indexOf('-t') + 1]).toBe('5.500');
+    expect(plan.filterGraph).toContain('afade=t=out:st=5.200:d=0.300');
+
+    const result = await exportProject(project, {
+      outPath,
+      assetPaths: assetPathsOf(project),
+      quality: 'draft',
+    });
+    expect(result.durationMs).toBe(5500);
+
+    const probe = await probeMedia(outPath);
+    expect(probe.hasAudio).toBe(true);
+    expect(Math.abs(probe.durationMs - 5500)).toBeLessThanOrEqual(100);
   });
 
   it('resolves an encoder from the probed list and maps quality args', () => {
@@ -457,6 +649,71 @@ suite('engine e2e (real ffmpeg)', () => {
     expect(probe.width).toBe(1080);
     expect(probe.height).toBe(1920);
     expect(Math.abs(probe.durationMs - 600)).toBeLessThanOrEqual(300);
+  });
+
+  it('composites a logo overlay only inside its timeline window', async () => {
+    const f = fixture();
+    const project = { current: createEmptyProject('Overlay') };
+    const run = (command: Parameters<typeof applyCommand>[1]) => {
+      const result = applyCommand(project.current, command);
+      if (!result.ok) throw new Error(`${command.op} failed: ${result.error.message}`);
+      project.current = result.project;
+    };
+
+    run({ op: 'set_canvas', width: CANVAS.width, height: CANVAS.height, fps: CANVAS.fps });
+    run({
+      op: 'add_asset',
+      asset: videoAsset('bg', f.blueLong.path, f.blueLong.probe, 'Background'),
+    });
+    run({
+      op: 'add_asset',
+      asset: {
+        id: 'logo',
+        kind: 'image',
+        uri: f.logo.path,
+        label: 'Logo',
+        durationMs: 1000,
+        width: f.logo.probe.width,
+        height: f.logo.probe.height,
+        hasAudio: false,
+      },
+    });
+    run({ op: 'import_clip', assetId: 'bg' });
+    run({
+      op: 'add_overlay',
+      assetId: 'logo',
+      startMs: 1000,
+      durationMs: 1000,
+      x: 0.85,
+      y: 0.1,
+      scale: 0.2,
+    });
+
+    const outPath = path.join(f.dir, 'overlay.mp4');
+    const result = await exportProject(project.current, {
+      outPath,
+      assetPaths: assetPathsOf(project.current),
+      quality: 'draft',
+    });
+    expect(result.sizeBytes).toBeGreaterThan(1000);
+    expect(result.durationMs).toBeGreaterThanOrEqual(3000);
+
+    // Logo centre: 0.85 * 320 = 272px, 0.1 * 240 = 24px; the overlay is 64px wide.
+    const [r, g, b] = await pixelAt(outPath, 1500, 272, 24);
+    expect(r).toBeGreaterThan(180);
+    expect(g).toBeLessThan(90);
+    expect(b).toBeLessThan(90);
+
+    // Before the window the same spot shows the blue background.
+    const [r0, g0, b0] = await pixelAt(outPath, 500, 272, 24);
+    expect(r0).toBeLessThan(90);
+    expect(b0).toBeGreaterThan(180);
+
+    // And it disappears again once the overlay window ends.
+    const [r2, g2, b2] = await pixelAt(outPath, 2500, 272, 24);
+    expect(r2).toBeLessThan(90);
+    expect(b2).toBeGreaterThan(180);
+    expect(g2).toBeLessThan(90);
   });
 
   it('extracts data-url frames and writes thumbnails', async () => {
@@ -596,5 +853,90 @@ suite('engine e2e (real ffmpeg)', () => {
     expect(existsSync(outPath)).toBe(false);
     const leftovers = existsSync(outDir) ? await readdir(outDir) : [];
     expect(leftovers.filter((name) => name.includes('.tmp-'))).toEqual([]);
+  });
+
+  it('pads the video when overlay extends past main video and cuts music at project end', async () => {
+    const f = fixture();
+    // 2s blue video + 0-4s red logo overlay + 6s music
+    const bg = videoAsset('blue-2s', f.blue.path, f.blue.probe, 'Blue 2s');
+    const logo: Asset = {
+      id: 'logo-4s',
+      kind: 'image',
+      uri: f.logo.path,
+      label: 'Logo',
+      durationMs: 4000,
+      width: f.logo.probe.width,
+      height: f.logo.probe.height,
+      hasAudio: false,
+    };
+    const music: Asset = {
+      id: 'music-6s',
+      kind: 'audio',
+      uri: f.longMusic.path,
+      label: 'Music 6s',
+      durationMs: f.longMusic.probe.durationMs,
+      hasAudio: f.longMusic.probe.hasAudio,
+    };
+
+    const project: Project = {
+      schemaVersion: 2,
+      id: 'padded-overlay',
+      name: 'Padded overlay',
+      canvas: CANVAS,
+      assets: [bg, logo, music],
+      tracks: [
+        {
+          id: 'video',
+          kind: 'video',
+          clips: [makeClip('c-bg', 'blue-2s', { inMs: 0, outMs: 2000 })],
+          items: [],
+        },
+        {
+          id: 'overlay',
+          kind: 'overlay',
+          clips: [
+            makeClip('c-logo', 'logo-4s', {
+              inMs: 0,
+              outMs: 4000,
+              startMs: 0,
+              transform: { x: 0, y: 0, scale: 0.5, rotation: 0, opacity: 1 },
+            }),
+          ],
+          items: [],
+        },
+        {
+          id: 'audio',
+          kind: 'audio',
+          clips: [makeClip('c-music', 'music-6s', { inMs: 0, outMs: 6000, startMs: 0, volume: 0.5 })],
+          items: [],
+        },
+      ],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const outPath = path.join(f.dir, 'padded-overlay.mp4');
+    const plan = buildRenderPlan(project, {
+      assetPaths: assetPathsOf(project),
+      quality: 'draft',
+      outPath,
+    });
+    expect(plan.filterGraph).toContain('tpad=stop_mode=clone:stop_duration=2.000');
+
+    const result = await exportProject(project, {
+      outPath,
+      assetPaths: assetPathsOf(project),
+      quality: 'draft',
+    });
+    expect(result.sizeBytes).toBeGreaterThan(1000);
+
+    const probe = await probeMedia(outPath);
+    // duration is 4.0 ±0.1 s (3900ms - 4100ms)
+    expect(Math.abs(probe.durationMs - 4000)).toBeLessThanOrEqual(100);
+
+    // At t = 3.5s (3500ms), the center shows the red logo overlay (and not pure blue background)
+    const [r, g, b] = await centerPixel(outPath, 3500);
+    expect(r).toBeGreaterThan(180);
+    expect(b).toBeLessThan(90);
   });
 });

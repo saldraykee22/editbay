@@ -95,6 +95,18 @@ export function describeChanges(before: Project, after: Project): string[] {
     );
   }
 
+  const beforeTracks = new Map(before.tracks.map((track) => [track.id, track]));
+  for (const track of after.tracks) {
+    const previous = beforeTracks.get(track.id);
+    if (!previous) continue;
+    if (Boolean(previous.muted) !== Boolean(track.muted)) {
+      changes.push(`${track.muted ? 'Muted' : 'Unmuted'} ${track.kind} track`);
+    }
+    if (Boolean(previous.hidden) !== Boolean(track.hidden)) {
+      changes.push(`${track.hidden ? 'Hid' : 'Showed'} ${track.kind} track`);
+    }
+  }
+
   const beforeAssets = new Map(before.assets.map((asset) => [asset.id, asset]));
   const afterAssets = new Map(after.assets.map((asset) => [asset.id, asset]));
   for (const asset of after.assets) {
@@ -113,7 +125,7 @@ export function describeChanges(before: Project, after: Project): string[] {
     const label = assetLabel(after, ref.clip.assetId);
     if (!previous) {
       const start = clipStartMsOnTrack(ref.track, ref.index);
-      const noun = ref.track.kind === 'audio' ? 'audio' : 'clip';
+      const noun = ref.track.kind === 'audio' ? 'audio' : ref.track.kind === 'overlay' ? 'overlay' : 'clip';
       changes.push(`Added ${noun} '${label}' at ${seconds(start)}`);
       continue;
     }
@@ -133,6 +145,21 @@ export function describeChanges(before: Project, after: Project): string[] {
     }
     if ((old.volume ?? 1) !== (clip.volume ?? 1)) {
       changes.push(`Set volume of '${label}' to ${String(Math.round((clip.volume ?? 1) * 100) / 100)}`);
+    }
+    if (
+      (old.audioFadeInMs ?? 0) !== (clip.audioFadeInMs ?? 0) ||
+      (old.audioFadeOutMs ?? 0) !== (clip.audioFadeOutMs ?? 0)
+    ) {
+      const fadeIn = clip.audioFadeInMs ?? 0;
+      const fadeOut = clip.audioFadeOutMs ?? 0;
+      const parts: string[] = [];
+      if (fadeIn > 0) parts.push(`in ${seconds(fadeIn)}`);
+      if (fadeOut > 0) parts.push(`out ${seconds(fadeOut)}`);
+      changes.push(
+        parts.length > 0
+          ? `Set audio fade on '${label}' (${parts.join(', ')})`
+          : `Removed audio fade from '${label}'`,
+      );
     }
     if (!sameTransform(old, clip)) {
       changes.push(`Adjusted transform of '${label}'`);
@@ -166,7 +193,7 @@ export function describeChanges(before: Project, after: Project): string[] {
   for (const ref of beforeClips.values()) {
     if (afterClipIds.has(ref.clip.id)) continue;
     const label = assetLabel(before, ref.clip.assetId);
-    const noun = ref.track.kind === 'audio' ? 'audio' : 'clip';
+    const noun = ref.track.kind === 'audio' ? 'audio' : ref.track.kind === 'overlay' ? 'overlay' : 'clip';
     changes.push(`Removed ${noun} '${label}'`);
   }
 

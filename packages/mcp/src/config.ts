@@ -5,7 +5,7 @@
  * default, so the same binary works from a desktop app, a terminal or a test
  * harness. Relative paths are resolved against the working directory.
  */
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { resolveBuiltinSkillsDir } from '@editbay/kit';
 import type { StudioOptions } from '@editbay/kit';
 
@@ -18,6 +18,8 @@ export interface EditbayConfig {
   builtinSkillsDir?: string;
   /** Project name used when the project file is created. */
   name?: string;
+  /** Additional allowed root directories for file I/O. */
+  allowedRoots?: string[];
 }
 
 export interface CliValues {
@@ -110,10 +112,14 @@ export function resolveConfig(
 
 /** Maps the server configuration onto `HeadlessStudio.open` options. */
 export function toStudioOptions(config: EditbayConfig): StudioOptions {
+  const roots = new Set<string>([dirname(config.projectPath)]);
+  if (config.workspaceRoot) roots.add(config.workspaceRoot);
+  for (const root of config.allowedRoots ?? []) roots.add(root);
   return {
     projectPath: config.projectPath,
     ...(config.workspaceRoot === undefined ? {} : { workspaceRoot: config.workspaceRoot }),
     ...(config.builtinSkillsDir === undefined ? {} : { builtinSkillsDir: config.builtinSkillsDir }),
     ...(config.name === undefined ? {} : { name: config.name }),
+    allowedRoots: [...roots],
   };
 }

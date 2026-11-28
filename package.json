@@ -1,6 +1,6 @@
 {
   "name": "editbay",
-  "version": "0.1.0",
+  "version": "0.2.0-beta.1",
   "private": true,
   "description": "The AI cutting room for brands. Local-first, open-source video studio with an agent harness.",
   "license": "Apache-2.0",
@@ -21,7 +21,7 @@
     "dev": "pnpm --filter @editbay/desktop dev",
     "build": "pnpm --filter @editbay/desktop build",
     "start": "pnpm --filter @editbay/desktop start",
-    "typecheck": "tsc -p packages/core && tsc -p packages/effects && tsc -p packages/harness && tsc -p packages/engine && tsc -p packages/kit && tsc -p packages/cli && tsc -p packages/mcp && tsc -p packages/ui && pnpm --filter @editbay/desktop typecheck",
+    "typecheck": "tsc -p packages/core && tsc -p packages/effects && tsc -p packages/harness && tsc -p packages/engine && tsc -p packages/kit && tsc -p packages/cli && tsc -p packages/mcp && tsc -p packages/ui && pnpm --filter @editbay/desktop typecheck && tsc -p evals/tsconfig.json",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm test",
     "test:watch": "vitest",
@@ -29,6 +29,7 @@
     "eval": "tsx evals/run.ts",
     "build:cli": "pnpm --filter @editbay/cli build",
     "build:mcp": "pnpm --filter @editbay/mcp build",
+    "fetch:ffmpeg": "node scripts/fetch-ffmpeg.mjs",
     "format": "prettier --write ."
   },
   "devDependencies": {

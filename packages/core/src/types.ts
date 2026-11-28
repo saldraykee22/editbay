@@ -54,6 +54,14 @@ export interface TransitionInstance {
   params?: Record<string, EffectParam>;
 }
 
+/**
+ * Which track kinds an effect type may be attached to.
+ *
+ * The catalog is the source of truth; an effect that declares no target is a
+ * video effect. Audio is faded with `set_audio_fade`, not with an effect.
+ */
+export type EffectTarget = 'video' | 'audio' | 'both';
+
 export interface Clip {
   id: Id;
   assetId: Id;
@@ -224,6 +232,19 @@ export interface SetAudioStartCommand extends BaseCommand {
   startMs: number;
 }
 
+/**
+ * Sets the fade length of a clip's own audio. Works on audio clips and on
+ * main-video clips (their clip audio); omitted fields keep their value.
+ */
+export interface SetAudioFadeCommand extends BaseCommand {
+  op: 'set_audio_fade';
+  clipId: Id;
+  /** 0..10000, and never longer than the clip. */
+  fadeInMs?: number;
+  /** 0..10000, and never longer than the clip. */
+  fadeOutMs?: number;
+}
+
 export interface SetClipSpeedCommand extends BaseCommand {
   op: 'set_clip_speed';
   clipId: Id;
@@ -235,6 +256,44 @@ export interface SetClipTransformCommand extends BaseCommand {
   op: 'set_clip_transform';
   clipId: Id;
   transform: Partial<Transform>;
+}
+
+/**
+ * Places an image or video above the main video (logo, product shot, PiP).
+ *
+ * `x`/`y` are normalized canvas coordinates with the overlay centred on the
+ * point (0,0 = top-left, 0.5,0.5 = canvas centre). They are stored as
+ * `Transform.x`/`y` offsets from the canvas centre, so the renderer and the
+ * preview share one geometry.
+ */
+export interface AddOverlayCommand extends BaseCommand {
+  op: 'add_overlay';
+  assetId: Id;
+  /** Timeline start; overlays are placed absolutely. */
+  startMs: number;
+  /** Rendered length on the timeline (ms). Images have no source limit. */
+  durationMs: number;
+  /** Normalized centre anchor, 0..1. */
+  x: number;
+  y: number;
+  /** Overlay width as a fraction of the canvas width, 0.05..1. */
+  scale: number;
+  /** 0..1, defaults to 1. */
+  opacity?: number;
+}
+
+/** Partial update of an overlay clip; omitted fields keep their value. */
+export interface SetOverlayCommand extends BaseCommand {
+  op: 'set_overlay';
+  clipId: Id;
+  startMs?: number;
+  durationMs?: number;
+  /** Normalized centre anchor, 0..1. */
+  x?: number;
+  y?: number;
+  /** Overlay width as a fraction of the canvas width, 0.05..1. */
+  scale?: number;
+  opacity?: number;
 }
 
 export interface AddTextCommand extends BaseCommand {
@@ -318,6 +377,13 @@ export interface SetProjectNameCommand extends BaseCommand {
   name: string;
 }
 
+export interface SetTrackCommand extends BaseCommand {
+  op: 'set_track';
+  trackId: Id;
+  muted?: boolean;
+  hidden?: boolean;
+}
+
 /** Trim + start in one step, used by the timeline drag interactions. */
 export interface RetimeClipCommand extends BaseCommand {
   op: 'retime_clip';
@@ -338,8 +404,11 @@ export type EditCommand =
   | DuplicateClipCommand
   | SetVolumeCommand
   | SetAudioStartCommand
+  | SetAudioFadeCommand
   | SetClipSpeedCommand
   | SetClipTransformCommand
+  | AddOverlayCommand
+  | SetOverlayCommand
   | AddTextCommand
   | EditTextCommand
   | DeleteTextCommand
@@ -350,6 +419,7 @@ export type EditCommand =
   | RemoveTransitionCommand
   | SetCanvasCommand
   | SetProjectNameCommand
+  | SetTrackCommand
   | RetimeClipCommand;
 
 export type CommandOp = EditCommand['op'];
@@ -407,6 +477,17 @@ export interface BatchResult {
   project: Project;
   results: ApplyResult[];
   changes: string[];
+}
+
+/**
+ * Consumer-supplied domain knowledge the pure engine cannot own.
+ *
+ * Core has no dependency on the effect catalog, so callers that own one (kit,
+ * desktop, eval) pass a target resolver. Omitted or unknown types are treated
+ * as video effects.
+ */
+export interface ApplyOptions {
+  effectTarget?: (type: string) => EffectTarget | undefined;
 }
 
 /* ------------------------------------------------------------------ */

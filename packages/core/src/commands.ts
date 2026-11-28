@@ -8,6 +8,7 @@
 
 import { describeChanges } from './changes';
 import { createId } from './ids';
+import { validateProject } from './project';
 import {
   clampTransitionOverlapMs,
   clipTimelineDurationMs,
@@ -19,6 +20,7 @@ import {
 } from './timeline';
 import type {
   ApplyFailure,
+  ApplyOptions,
   ApplyResult,
   ApplySuccess,
   Asset,
@@ -45,8 +47,12 @@ const MIN_TEXT_MS = 200;
 const MAX_TEXT_CHARS = 500;
 const MAX_START_MS = 600_000;
 const MAX_FADE_MS = 10_000;
+const MIN_OVERLAY_SCALE = 0.05;
+const MAX_OVERLAY_SCALE = 1;
 const ANIMATIONS: readonly TextAnimation[] = ['none', 'fade', 'rise', 'typewriter'];
 const ALIGNMENTS: readonly TextStyle['align'][] = ['left', 'center', 'right'];
+const SAFE_COLOR_RE =
+  /^(?:#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?(?:[0-9a-fA-F]{2})?|[a-zA-Z]{2,32}(?:@(?:0(?:\.\d+)?|1(?:\.0+)?))?|0x[0-9a-fA-F]{6}(?:@(?:0(?:\.\d+)?|1(?:\.0+)?))?)$/;
 
 /* ------------------------------------------------------------------ */
 /* Small validation helpers                                            */
@@ -159,10 +165,10 @@ function applyStylePatch(
     style.fontWeight = patch.fontWeight;
   }
   if (patch.color !== undefined) {
-    if (typeof patch.color !== 'string' || patch.color.trim() === '') {
-      return errorWith('invalid', 'style.color must be a non-empty string');
+    if (typeof patch.color !== 'string' || !SAFE_COLOR_RE.test(patch.color.trim())) {
+      return errorWith('invalid', 'style.color must be a valid hex or named color');
     }
-    style.color = patch.color;
+    style.color = patch.color.trim();
   }
   if (patch.align !== undefined) {
     if (!ALIGNMENTS.includes(patch.align)) {
@@ -182,7 +188,11 @@ function applyStylePatch(
     if (typeof patch.background !== 'string') {
       return errorWith('invalid', 'style.background must be a string');
     }
-    style.background = patch.background;
+    const bg = patch.background.trim();
+    if (bg !== '' && !SAFE_COLOR_RE.test(bg)) {
+      return errorWith('invalid', 'style.background must be empty or a valid hex/named color');
+    }
+    style.background = bg;
   }
   if (patch.shadow !== undefined) {
     if (typeof patch.shadow !== 'boolean') {
@@ -249,6 +259,80 @@ function applyTransformPatch(
 
   clip.transform = merged;
   return null;
+}
+
+/** Validated overlay placement fields, as accepted by add_overlay/set_overlay. */
+interface OverlayPatch {
+  startMs?: number | null;
+  durationMs?: number | null;
+  x?: number;
+  y?: number;
+  scale?: number;
+  opacity?: number;
+}
+
+/**
+ * Range checks shared by `add_overlay` and `set_overlay`. `x`/`y` are canvas
+ * normalized (0..1) and `scale` is a fraction of the canvas width, so an
+ * out-of-range value is rejected instead of silently clamped.
+ */
+function validateOverlayPatch(patch: OverlayPatch): CommandError | null {
+  if (patch.startMs !== undefined) {
+    if (patch.startMs === null || patch.startMs < 0 || patch.startMs > MAX_START_MS) {
+      return errorWith('out_of_range', `startMs must be between 0 and ${MAX_START_MS}`);
+    }
+  }
+  if (patch.durationMs !== undefined) {
+    if (patch.durationMs === null || patch.durationMs < MIN_CLIP_MS) {
+      return errorWith('out_of_range', `durationMs must be at least ${MIN_CLIP_MS}`);
+    }
+    if (patch.durationMs > MAX_START_MS) {
+      return errorWith('out_of_range', `durationMs must be at most ${MAX_START_MS}`);
+    }
+  }
+  if (patch.x !== undefined && (!isFiniteNumber(patch.x) || patch.x < 0 || patch.x > 1)) {
+    return errorWith('out_of_range', 'x must be between 0 and 1 (normalized canvas position)');
+  }
+  if (patch.y !== undefined && (!isFiniteNumber(patch.y) || patch.y < 0 || patch.y > 1)) {
+    return errorWith('out_of_range', 'y must be between 0 and 1 (normalized canvas position)');
+  }
+  if (
+    patch.scale !== undefined &&
+    (!isFiniteNumber(patch.scale) || patch.scale < MIN_OVERLAY_SCALE || patch.scale > MAX_OVERLAY_SCALE)
+  ) {
+    return errorWith(
+      'out_of_range',
+      `scale must be between ${MIN_OVERLAY_SCALE} and ${MAX_OVERLAY_SCALE} (fraction of canvas width)`,
+    );
+  }
+  if (patch.opacity !== undefined && (!isFiniteNumber(patch.opacity) || patch.opacity < 0 || patch.opacity > 1)) {
+    return errorWith('out_of_range', 'opacity must be between 0 and 1');
+  }
+  return null;
+}
+
+/**
+ * Overlay clips keep their placement in `Transform`, whose `x`/`y` are offsets
+ * from the canvas centre. The command surface exposes plain canvas
+ * coordinates, so 0.5 becomes 0 and 0.85 becomes 0.35.
+ */
+function overlayTransform(
+  base: Transform,
+  x: number | undefined,
+  y: number | undefined,
+  scale: number | undefined,
+  opacity: number | undefined,
+): Transform {
+  const next: Transform = { ...base };
+  if (x !== undefined) next.x = x - 0.5;
+  if (y !== undefined) next.y = y - 0.5;
+  if (scale !== undefined) next.scale = scale;
+  if (opacity !== undefined) next.opacity = opacity;
+  return next;
+}
+
+function transformDefaults(clip: Clip): Transform {
+  return { ...DEFAULT_TRANSFORM, ...(clip.transform ?? {}) };
 }
 
 /** Validates in/out points against the source asset and the 100ms floor. */
@@ -387,7 +471,11 @@ function normalizeTrack(track: Track): void {
 
 /* ------------------------------------------------------------------ */
 /* Command handlers                                                    */
-/* ------------------------------------------------------------------ */function runCommand(draft: Project, command: EditCommand): CommandOutcome {
+/* ------------------------------------------------------------------ */function runCommand(
+  draft: Project,
+  command: EditCommand,
+  options?: ApplyOptions,
+): CommandOutcome {
   switch (command.op) {
     case 'import_clip': {
       const asset = findAsset(draft, command.assetId);
@@ -740,6 +828,61 @@ function normalizeTrack(track: Track): void {
       return okOutcome();
     }
 
+    case 'set_audio_fade': {
+      const location = findClip(draft, command.clipId);
+      if (!location) {
+        return failOutcome(
+          'not_found',
+          `Clip '${command.clipId}' not found`,
+          clipHint(draft),
+        );
+      }
+      // Audio-track clips and main-video clips both carry clip audio; overlay
+      // audio is not mixed, so a fade there would be a silent no-op.
+      if (location.track.kind !== 'audio' && location.track.kind !== 'video') {
+        return failOutcome(
+          'invalid',
+          'set_audio_fade works on audio clips and on main video clips',
+        );
+      }
+      if (command.fadeInMs === undefined && command.fadeOutMs === undefined) {
+        return failOutcome(
+          'invalid',
+          'set_audio_fade needs at least one of fadeInMs or fadeOutMs',
+        );
+      }
+      const asset = findAsset(draft, location.clip.assetId);
+      if (asset && (asset.kind === 'image' || asset.hasAudio === false)) {
+        return failOutcome(
+          'invalid',
+          `Clip '${location.clip.id}' has no audio to fade`,
+        );
+      }
+
+      const fadeInMs = command.fadeInMs === undefined ? undefined : toMs(command.fadeInMs);
+      const fadeOutMs = command.fadeOutMs === undefined ? undefined : toMs(command.fadeOutMs);
+      const duration = clipTimelineDurationMs(location.clip);
+      for (const [name, value] of [
+        ['fadeInMs', fadeInMs],
+        ['fadeOutMs', fadeOutMs],
+      ] as const) {
+        if (value === undefined) continue;
+        if (value === null || value < 0 || value > MAX_FADE_MS) {
+          return failOutcome('out_of_range', `${name} must be between 0 and ${MAX_FADE_MS}`);
+        }
+        if (value > duration) {
+          return failOutcome(
+            'out_of_range',
+            `${name} ${value} cannot exceed the clip duration (${duration}ms)`,
+          );
+        }
+      }
+
+      if (fadeInMs !== undefined && fadeInMs !== null) location.clip.audioFadeInMs = fadeInMs;
+      if (fadeOutMs !== undefined && fadeOutMs !== null) location.clip.audioFadeOutMs = fadeOutMs;
+      return okOutcome();
+    }
+
     case 'retime_clip': {
       const location = findClip(draft, command.clipId);
       if (!location) {
@@ -784,6 +927,13 @@ function normalizeTrack(track: Track): void {
       if (!isFiniteNumber(command.speed) || command.speed < 0.25 || command.speed > 4) {
         return failOutcome('out_of_range', 'speed must be between 0.25 and 4');
       }
+      const nextDuration = clipTimelineDurationMs({ ...location.clip, speed: command.speed });
+      if (nextDuration < MIN_CLIP_MS) {
+        return failOutcome(
+          'out_of_range',
+          `speed ${command.speed} makes clip shorter than ${MIN_CLIP_MS}ms (${nextDuration}ms)`,
+        );
+      }
       location.clip.speed = command.speed;
       return okOutcome();
     }
@@ -799,6 +949,151 @@ function normalizeTrack(track: Track): void {
       }
       const problem = applyTransformPatch(location.clip, command.transform);
       if (problem) return { ok: false, error: problem };
+      return okOutcome();
+    }
+
+    case 'add_overlay': {
+      const asset = findAsset(draft, command.assetId);
+      if (!asset) {
+        return failOutcome(
+          'not_found',
+          `Asset '${command.assetId}' not found`,
+          assetHint(draft),
+        );
+      }
+      if (asset.kind === 'audio') {
+        return failOutcome(
+          'invalid',
+          `Asset '${asset.label}' is audio; overlays need an image or video asset`,
+        );
+      }
+      const track = trackByKind(draft, 'overlay');
+      if (!track) return failOutcome('not_found', 'The project has no overlay track');
+
+      if (
+        !isFiniteNumber(command.x) ||
+        !isFiniteNumber(command.y) ||
+        !isFiniteNumber(command.scale)
+      ) {
+        return failOutcome('invalid', 'x, y and scale are required numbers for add_overlay');
+      }
+
+      const startMs = toMs(command.startMs);
+      const durationMs = toMs(command.durationMs);
+      const problem = validateOverlayPatch({
+        startMs,
+        durationMs,
+        x: command.x,
+        y: command.y,
+        scale: command.scale,
+        opacity: command.opacity,
+      });
+      if (problem) return { ok: false, error: problem };
+      if (startMs === null || durationMs === null) {
+        return failOutcome('invalid', 'startMs and durationMs must be finite numbers');
+      }
+      if (asset.kind === 'video' && asset.durationMs > 0 && durationMs > asset.durationMs) {
+        return failOutcome(
+          'out_of_range',
+          `durationMs ${durationMs} exceeds asset duration ${asset.durationMs}`,
+          `Asset '${asset.label}' (${asset.id}) is ${asset.durationMs}ms long`,
+        );
+      }
+
+      const transform = overlayTransform(
+        DEFAULT_TRANSFORM,
+        command.x,
+        command.y,
+        command.scale,
+        command.opacity === undefined ? 1 : command.opacity,
+      );
+      const clip: Clip = {
+        id: createId('c'),
+        assetId: asset.id,
+        inMs: 0,
+        outMs: durationMs,
+        startMs,
+        effects: [],
+        transform,
+      };
+      track.clips.push(clip);
+      return okOutcome({ clip: clip.id });
+    }
+
+    case 'set_overlay': {
+      const location = findClip(draft, command.clipId);
+      if (!location) {
+        if (findTextItem(draft, command.clipId)) {
+          return failOutcome('invalid', 'Text items are edited with edit_text');
+        }
+        return failOutcome(
+          'not_found',
+          `Clip '${command.clipId}' not found`,
+          clipHint(draft),
+        );
+      }
+      if (location.track.kind !== 'overlay') {
+        return failOutcome(
+          'invalid',
+          `Clip '${command.clipId}' is not on an overlay track; use set_clip_transform or set_audio_start for other clips`,
+        );
+      }
+
+      const hasField =
+        command.startMs !== undefined ||
+        command.durationMs !== undefined ||
+        command.x !== undefined ||
+        command.y !== undefined ||
+        command.scale !== undefined ||
+        command.opacity !== undefined;
+      if (!hasField) {
+        return failOutcome(
+          'invalid',
+          'set_overlay needs at least one of startMs, durationMs, x, y, scale or opacity',
+        );
+      }
+
+      const startMs = command.startMs === undefined ? undefined : toMs(command.startMs);
+      const durationMs = command.durationMs === undefined ? undefined : toMs(command.durationMs);
+      const problem = validateOverlayPatch({
+        startMs,
+        durationMs,
+        x: command.x,
+        y: command.y,
+        scale: command.scale,
+        opacity: command.opacity,
+      });
+      if (problem) return { ok: false, error: problem };
+
+      const clip = location.clip;
+      if (startMs !== undefined) {
+        if (startMs === null) return failOutcome('invalid', 'startMs must be a finite number');
+        clip.startMs = startMs;
+      }
+      if (durationMs !== undefined) {
+        if (durationMs === null) return failOutcome('invalid', 'durationMs must be a finite number');
+        const asset = findAsset(draft, clip.assetId);
+        const speed = clip.speed && clip.speed > 0 ? clip.speed : 1;
+        const outMs = clip.inMs + Math.round(durationMs * speed);
+        if (asset && asset.kind !== 'image' && asset.durationMs > 0 && outMs > asset.durationMs) {
+          return failOutcome(
+            'out_of_range',
+            `durationMs ${durationMs} exceeds the source remaining from inMs (${Math.max(
+              0,
+              asset.durationMs - clip.inMs,
+            )}ms)`,
+            `Asset '${asset.label}' (${asset.id}) is ${asset.durationMs}ms long`,
+          );
+        }
+        clip.outMs = outMs;
+      }
+      clip.transform = overlayTransform(
+        transformDefaults(clip),
+        command.x,
+        command.y,
+        command.scale,
+        command.opacity,
+      );
       return okOutcome();
     }
 
@@ -1044,6 +1339,23 @@ function normalizeTrack(track: Track): void {
       const type = typeof definition.type === 'string' ? definition.type.trim() : '';
       if (type === '') return failOutcome('invalid', 'effect.type must be a non-empty string');
 
+      // Effects render on the picture chain only. An effect that targets video
+      // on an audio clip reports success and changes nothing audible, so the
+      // track kind is checked here; audio is faded with `set_audio_fade`.
+      const target = options?.effectTarget?.(type) ?? 'video';
+      if (location.track.kind === 'audio' && target !== 'audio' && target !== 'both') {
+        return failOutcome(
+          'invalid',
+          `Effect '${type}' is a video effect and cannot be added to audio clip '${command.clipId}'; use set_audio_fade for audio fades`,
+        );
+      }
+      if (location.track.kind !== 'audio' && target === 'audio') {
+        return failOutcome(
+          'invalid',
+          `Effect '${type}' is an audio effect and cannot be added to a ${location.track.kind} clip; use set_audio_fade for audio fades`,
+        );
+      }
+
       const paramsProblem = validateParams(definition.params);
       if (paramsProblem) return { ok: false, error: paramsProblem };
 
@@ -1212,6 +1524,35 @@ function normalizeTrack(track: Track): void {
       return okOutcome();
     }
 
+    case 'set_track': {
+      const track = trackById(draft, command.trackId);
+      if (!track) {
+        return failOutcome('not_found', `Track '${command.trackId}' not found`);
+      }
+      if (command.muted === undefined && command.hidden === undefined) {
+        return failOutcome('invalid', 'set_track needs at least one of muted or hidden');
+      }
+      if (command.muted !== undefined) {
+        if (typeof command.muted !== 'boolean') {
+          return failOutcome('invalid', 'muted must be a boolean');
+        }
+        if (track.kind !== 'audio' && track.kind !== 'video') {
+          return failOutcome('invalid', `Cannot set muted on a ${track.kind} track`);
+        }
+      }
+      if (command.hidden !== undefined) {
+        if (typeof command.hidden !== 'boolean') {
+          return failOutcome('invalid', 'hidden must be a boolean');
+        }
+        if (track.kind !== 'video' && track.kind !== 'overlay' && track.kind !== 'text') {
+          return failOutcome('invalid', `Cannot set hidden on a ${track.kind} track`);
+        }
+      }
+      if (command.muted !== undefined) track.muted = command.muted;
+      if (command.hidden !== undefined) track.hidden = command.hidden;
+      return okOutcome();
+    }
+
     default: {
       const op = (command as { op?: unknown }).op;
       return failOutcome(
@@ -1232,9 +1573,13 @@ function contentSignature(project: Project): string {
 }
 
 /** Applies one command to a clone of the project. Never mutates the input. */
-export function applyCommand(project: Project, command: EditCommand): ApplyResult {
+export function applyCommand(
+  project: Project,
+  command: EditCommand,
+  options?: ApplyOptions,
+): ApplyResult {
   const draft = structuredClone(project);
-  const outcome = runCommand(draft, command);
+  const outcome = runCommand(draft, command, options);
 
   if (!outcome.ok) {
     const failure: ApplyFailure = { ok: false, command, error: outcome.error };
@@ -1242,6 +1587,16 @@ export function applyCommand(project: Project, command: EditCommand): ApplyResul
   }
 
   for (const track of draft.tracks) normalizeTrack(track);
+
+  const problems = validateProject(draft);
+  if (problems.length > 0) {
+    const failure: ApplyFailure = {
+      ok: false,
+      command,
+      error: errorWith('invalid', problems[0]!),
+    };
+    return failure;
+  }
 
   if (contentSignature(project) !== contentSignature(draft)) {
     draft.updatedAt = new Date().toISOString();
@@ -1262,12 +1617,16 @@ export function applyCommand(project: Project, command: EditCommand): ApplyResul
  * Applies commands in order. Stops at the first failure and keeps the
  * successful prefix, so an agent can retry the failed step with fresh ids.
  */
-export function applyCommands(project: Project, commands: EditCommand[]): BatchResult {
+export function applyCommands(
+  project: Project,
+  commands: EditCommand[],
+  options?: ApplyOptions,
+): BatchResult {
   let current = project;
   const results: ApplyResult[] = [];
 
   for (const command of commands) {
-    const result = applyCommand(current, command);
+    const result = applyCommand(current, command, options);
     results.push(result);
     if (!result.ok) {
       return {

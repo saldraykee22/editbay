@@ -18,10 +18,9 @@ export type ChatEntry =
     };
 
 const QUICK_PROMPTS = [
-  'Tighten the intro and put the logo line at the end',
-  'Make a 15 second cut for Reels with captions',
-  'Add a calm fade between the first two clips',
-  'Grade the whole video warm and cinematic',
+  'Tighten the intro to 2 seconds',
+  'Add a warm cinematic grade',
+  'Put the brand title at the start',
 ];
 
 export function ChatPanel({
@@ -29,6 +28,7 @@ export function ChatPanel({
   busy,
   status,
   connected,
+  modelLabel,
   onSend,
   onStop,
   onApply,
@@ -39,6 +39,7 @@ export function ChatPanel({
   busy: boolean;
   status: string;
   connected: boolean;
+  modelLabel: string;
   onSend: (text: string) => void;
   onStop: () => void;
   onApply: (id: string) => void;
@@ -47,6 +48,7 @@ export function ChatPanel({
 }) {
   const [text, setText] = useState('');
   const logRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     const log = logRef.current;
@@ -64,45 +66,46 @@ export function ChatPanel({
     <div className="chat">
       <div className="chat-log" ref={logRef}>
         {entries.length === 0 ? (
-          <div style={{ display: 'grid', gap: 14, paddingTop: 8 }}>
+          <div className="chat-intro">
             <div>
-              <div className="label" style={{ marginBottom: 6 }}>
-                Editbay · AI editor
-              </div>
+              <div className="chat-intro-title">Edit with Agent</div>
               <div style={{ color: 'var(--text-dim)', fontSize: 12.5 }}>
-                Describe the cut, the pacing, the look. I edit the timeline with validated commands and show you what
-                changed. Everything stays on this machine.
+                Describe the cut, pacing or look. Every edit runs as a validated timeline command with full undo.
               </div>
             </div>
             {!connected ? (
               <div className="proposal">
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <Icon name="key" size={14} />
-                  <div style={{ fontSize: 12 }}>Connect a model to start</div>
+                  <div style={{ fontSize: 12.5, fontWeight: 500 }}>Connect a model</div>
                 </div>
-                <div className="hint">OpenRouter OAuth, your own API key, or a local model. No account required.</div>
+                <div className="hint">OpenRouter OAuth, your own API key, or a local model.</div>
                 <div className="row">
                   <Button size="sm" variant="primary" onClick={onOpenSettings} icon="bolt">
                     Connect
                   </Button>
                 </div>
               </div>
-            ) : (
-              <div style={{ display: 'grid', gap: 6 }}>
-                <div className="label">Try</div>
-                {QUICK_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="btn ghost"
-                    style={{ justifyContent: 'flex-start', height: 'auto', padding: '7px 9px', whiteSpace: 'normal', textAlign: 'left' }}
-                    onClick={() => onSend(prompt)}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            )}
+            ) : null}
+            <div style={{ display: 'grid', gap: 6 }}>
+              <div className="label">Try asking</div>
+              {QUICK_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className="prompt-card"
+                  onClick={() => {
+                    setText(prompt);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  <span className="prompt-card-arrow" aria-hidden="true">
+                    →
+                  </span>
+                  <span>{prompt}</span>
+                </button>
+              ))}
+            </div>
           </div>
         ) : null}
 
@@ -181,29 +184,39 @@ export function ChatPanel({
       </div>
 
       <div className="composer">
-        <textarea
-          value={text}
-          placeholder={connected ? 'Describe the edit…  (Enter to send, Shift+Enter for a new line)' : 'Connect a model first…'}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey) {
-              event.preventDefault();
-              submit();
-            }
-          }}
-        />
-        <div className="composer-row">
-          <Chip>{connected ? 'Ready' : 'No model'}</Chip>
-          <div style={{ flex: 1 }} />
-          <span className="kbd">Enter</span>
-          {busy ? (
-            <Button size="sm" variant="ghost" onClick={onStop} icon="x">
-              Stop
+        <div className="composer-box">
+          <textarea
+            ref={inputRef}
+            value={text}
+            placeholder={connected ? 'Describe an edit…' : 'Connect a model in Settings to start…'}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <div className="composer-row">
+            <button
+              type="button"
+              className={`model-pill ${connected ? '' : 'disconnected'}`.trim()}
+              title="Configure model in Settings"
+              onClick={onOpenSettings}
+            >
+              <span className={connected ? 'dot-live' : 'dot-warn'} />
+              <span>{modelLabel}</span>
+            </button>
+            <div style={{ flex: 1 }} />
+            {busy ? (
+              <Button size="sm" variant="ghost" onClick={onStop} icon="x">
+                Stop
+              </Button>
+            ) : null}
+            <Button size="sm" variant="primary" onClick={submit} disabled={busy || !text.trim()} icon="send">
+              Send
             </Button>
-          ) : null}
-          <Button size="sm" variant="primary" onClick={submit} disabled={busy || !text.trim()} icon="send">
-            Send
-          </Button>
+          </div>
         </div>
       </div>
     </div>

@@ -108,6 +108,11 @@ function num(value: number): string {
   return String(rounded);
 }
 
+/** Signed offset string for ffmpeg expressions (e.g. +216 or -216). */
+function formatOffset(offset: number): string {
+  return offset >= 0 ? `+${offset}` : `${offset}`;
+}
+
 /**
  * Escape a filesystem path for use inside a filter option value.
  * Forward slashes avoid backslash madness; the Windows drive colon and quote
@@ -122,16 +127,24 @@ function filterPath(filePath: string): string {
   return `'${escapeFilterPath(filePath)}'`;
 }
 
-/** `#RRGGBB`, `#RRGGBBAA` or a plain name -> ffmpeg drawtext colour. */
+/** `#RGB`, `#RRGGBB`, `#RRGGBBAA` or a safe named colour -> ffmpeg drawtext colour. */
 export function toFfmpegColor(color: string | undefined): string {
   if (!color) return 'white';
-  const clean = color.trim().replace(/^#/, '');
+  const trimmed = color.trim();
+  const clean = trimmed.replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    const expanded = clean.split('').map((c) => c + c).join('');
+    return `0x${expanded.toUpperCase()}`;
+  }
   if (/^[0-9a-fA-F]{6}$/.test(clean)) return `0x${clean.toUpperCase()}`;
   if (/^[0-9a-fA-F]{8}$/.test(clean)) {
     const alpha = parseInt(clean.slice(6), 16) / 255;
     return `0x${clean.slice(0, 6).toUpperCase()}@${alpha.toFixed(3)}`;
   }
-  return color;
+  if (/^(?:[a-zA-Z]{2,32}|0x[0-9a-fA-F]{6})(?:@(?:0(?:\.\d+)?|1(?:\.0+)?))?$/.test(trimmed)) {
+    return trimmed;
+  }
+  return 'white';
 }
 
 /* ------------------------------------------------------------------ */
@@ -422,6 +435,9 @@ const AUDIO_NORMALIZE: readonly string[] = [
   'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo',
 ];
 
+/** Fade-out applied when a music/voice-over clip is cut at the project end. */
+export const AUTO_CUT_FADE_MS = 300;
+
 /** atempo only supports 0.5..2, so extreme speeds are chained. */
 export function atempoChain(speed: number): string[] {
   if (!Number.isFinite(speed) || speed <= 0) return [];
@@ -437,6 +453,27 @@ export function atempoChain(speed: number): string[] {
   }
   chain.push(`atempo=${num(remaining)}`);
   return chain;
+}
+
+/**
+ * Ensure audio fades do not exceed clip duration; scale down proportionally
+ * if their sum exceeds durationMs.
+ */
+export function resolveFades(
+  durationMs: number,
+  requestedInMs: number,
+  requestedOutMs: number,
+): { fadeInMs: number; fadeOutMs: number } {
+  const safeDur = Math.max(0, durationMs);
+  let fadeInMs = Math.min(safeDur, Math.max(0, requestedInMs));
+  let fadeOutMs = Math.min(safeDur, Math.max(0, requestedOutMs));
+  const sum = fadeInMs + fadeOutMs;
+  if (sum > safeDur && sum > 0) {
+    const scale = safeDur / sum;
+    fadeInMs = Math.round(fadeInMs * scale);
+    fadeOutMs = safeDur - fadeInMs;
+  }
+  return { fadeInMs, fadeOutMs };
 }
 
 /* ------------------------------------------------------------------ */
@@ -480,10 +517,6 @@ export function buildRenderPlan(project: Project, options: RenderPlanOptions): E
   const height = evenDimension(project.canvas.height, 1920);
   const fps = Number.isFinite(project.canvas.fps) && project.canvas.fps > 0 ? project.canvas.fps : 30;
 
-  const warningsForOverlay = overlayTracks(project).some((track) => track.clips.length > 0);
-  if (warningsForOverlay) {
-    warnings.push('Overlay tracks are not composited by the FFmpeg engine yet; their clips were ignored.');
-  }
   const videoTracks = project.tracks.filter((track) => track.kind === 'video' && !track.hidden);
   if (videoTracks.length > 1) {
     warnings.push('Only the first video track is rendered; additional video tracks were ignored.');
@@ -599,7 +632,7 @@ export function buildRenderPlan(project: Project, options: RenderPlanOptions): E
         `color=c=black:s=${width}x${height}:r=${num(fps)}:d=${sec(entry.durationMs)},format=rgba[${background}]`,
       );
       lines.push(
-        `[${background}][${layer}]overlay=x=(main_w-overlay_w)/2+${dx}:y=(main_h-overlay_h)/2+${dy}:shortest=1,format=yuv420p[${label}]`,
+        `[${background}][${layer}]overlay=x=(main_w-overlay_w)/2${formatOffset(dx)}:y=(main_h-overlay_h)/2${formatOffset(dy)}:shortest=1,format=yuv420p[${label}]`,
       );
     }
     videoLabels.push(label);
@@ -640,11 +673,89 @@ export function buildRenderPlan(project: Project, options: RenderPlanOptions): E
     accumulated = outLabel;
   }
 
-  // Text overlays ride on top of the assembled picture.
+  // Freeze the last frame if the picture extends past the main video track (e.g.
+  // longer overlay or text), so overlays are not truncated prematurely.
+  const padMs = projectDurationMs(project) - mainTimeline.durationMs;
+  if (padMs > 0) {
+    const paddedLabel = 'vpad';
+    lines.push(`[${accumulated}]tpad=stop_mode=clone:stop_duration=${sec(padMs)}[${paddedLabel}]`);
+    accumulated = paddedLabel;
+  }
+
+  // Overlay tracks (logos, product shots, picture-in-picture) are composited
+  // above the assembled picture and below the text layer, in track order.
+  let videoTail = accumulated;
+  let overlayIndex = 0;
+
+  for (const track of overlayTracks(project)) {
+    for (const clip of track.clips) {
+      const asset = assetFor(clip);
+      const durationMs = clipDurationMs(clip);
+      if (durationMs <= 0) continue;
+      if (asset.kind === 'audio') {
+        warnings.push(`Overlay clip ${clip.id} uses audio asset "${asset.label}" and was skipped.`);
+        continue;
+      }
+
+      const startMs = Math.max(0, clip.startMs ?? 0);
+      const assetPath = pathFor(asset);
+      const transform = clip.transform;
+      const dx = Math.round((transform?.x ?? 0) * width);
+      const dy = Math.round((transform?.y ?? 0) * height);
+      const scale = Math.min(1, Math.max(0.05, transform?.scale ?? 1));
+      const opacity = Math.min(1, Math.max(0, transform?.opacity ?? 1));
+      // Overlay scale is a fraction of the canvas width; height follows the
+      // source aspect ratio and is rounded to an even number of pixels.
+      const overlayWidth = Math.max(2, Math.round((width * scale) / 2) * 2);
+
+      const inputIndex =
+        asset.kind === 'image'
+          ? addInput(assetPath, true, startMs + durationMs)
+          : addInput(assetPath, false, durationMs, { inMs: clip.inMs, outMs: clip.outMs });
+
+      const filters: string[] = [];
+      if (asset.kind === 'image') {
+        // The still is looped from t=0 and hidden outside its window by
+        // `enable`; shifting its PTS would make framesync wait for frame one.
+        filters.push('format=rgba');
+      } else {
+        // Video overlays are pre-seeked by the demuxer, so they only need a
+        // rebase onto their timeline position.
+        const speed = clampSpeed(clip.speed);
+        filters.push(`trim=start=0:end=${sec(clip.outMs - clip.inMs)}`);
+        const setptsExpr =
+          speed === 1
+            ? `PTS-STARTPTS+${sec(startMs)}/TB`
+            : `(PTS-STARTPTS)/${num(speed)}+${sec(startMs)}/TB`;
+        filters.push(`setpts=${setptsExpr}`);
+        filters.push('format=rgba');
+        if (asset.hasAudio) {
+          warnings.push(
+            `Audio of overlay clip ${clip.id} was not mixed; overlays are video-only for now.`,
+          );
+        }
+      }
+      filters.push(`scale=w=${overlayWidth}:h=-2`);
+      filters.push('setsar=1');
+      if (opacity < 1) filters.push(`colorchannelmixer=aa=${num(opacity)}`);
+
+      const overlayLabel = `ov${overlayIndex}`;
+      const outLabel = `vov${overlayIndex}`;
+      lines.push(`[${inputIndex}:v]${filters.join(',')}[${overlayLabel}]`);
+      lines.push(
+        `[${videoTail}][${overlayLabel}]overlay=x=(main_w-overlay_w)/2${formatOffset(dx)}:y=(main_h-overlay_h)/2${formatOffset(dy)}:enable='between(t,${sec(
+          startMs,
+        )},${sec(startMs + durationMs)})':eof_action=pass[${outLabel}]`,
+      );
+      videoTail = outLabel;
+      overlayIndex += 1;
+    }
+  }
+
+  // Text overlays ride on top of the assembled picture and the overlay layers.
   const textFileDir = options.textFileDir ?? tmpdir();
   const fontPath = resolveFontPath(options.fontPath);
   const textFiles: TextFile[] = [];
-  let videoTail = accumulated;
   let textIndex = 0;
   for (const item of textItems(project)) {
     const safeId = project.id.replace(/[^A-Za-z0-9_-]/g, '_');
@@ -665,8 +776,11 @@ export function buildRenderPlan(project: Project, options: RenderPlanOptions): E
 
   /* Audio ----------------------------------------------------------- */
   const audioLabels: string[] = [];
+  const projectEndMs = projectDurationMs(project);
 
-  for (const entry of mainTimeline.clips) {
+  for (let index = 0; index < mainTimeline.clips.length; index += 1) {
+    const entry = mainTimeline.clips[index];
+    if (!entry) continue;
     const clip = entry.clip;
     const asset = assetFor(clip);
     const volume = clip.volume ?? 1;
@@ -677,8 +791,14 @@ export function buildRenderPlan(project: Project, options: RenderPlanOptions): E
     const startSec = entry.startMs / 1000;
     const durationMs = entry.durationMs;
     const durationSec = durationMs / 1000;
-    const fadeInMs = Math.max(0, clip.audioFadeInMs ?? 0);
-    const fadeOutMs = Math.max(0, clip.audioFadeOutMs ?? 0);
+    // The picture crossfades over the transition window, so the clip audio has
+    // to do the same: the outgoing clip fades out over the overlap while the
+    // incoming clip — delayed to the xfade offset by `adelay` below — fades in
+    // over it. An explicit fade longer than the transition wins.
+    const transitionInMs = index > 0 ? (mainTimeline.clips[index - 1]?.transitionOutMs ?? 0) : 0;
+    const requestedInMs = Math.max(Math.max(0, clip.audioFadeInMs ?? 0), transitionInMs);
+    const requestedOutMs = Math.max(Math.max(0, clip.audioFadeOutMs ?? 0), entry.transitionOutMs);
+    const { fadeInMs, fadeOutMs } = resolveFades(durationMs, requestedInMs, requestedOutMs);
 
     const audioFilters = [
       `[${inputIndex}:a]atrim=start=0.000:end=${sec(clip.outMs - clip.inMs)}`,
@@ -690,9 +810,9 @@ export function buildRenderPlan(project: Project, options: RenderPlanOptions): E
       ...(entry.startMs > 0 ? [`adelay=${entry.startMs}|${entry.startMs}`] : []),
       // Clip-level fades apply to the clip's own audio just like audio tracks.
       ...(fadeInMs > 0
-        ? [`afade=t=in:st=${startSec.toFixed(3)}:d=${(Math.min(fadeInMs, durationMs) / 1000).toFixed(3)}`]
+        ? [`afade=t=in:st=${startSec.toFixed(3)}:d=${(fadeInMs / 1000).toFixed(3)}`]
         : []),
-      ...(fadeOutMs > 0 && fadeOutMs <= durationMs
+      ...(fadeOutMs > 0
         ? [
             `afade=t=out:st=${(startSec + durationSec - fadeOutMs / 1000).toFixed(3)}:d=${(
               fadeOutMs / 1000
@@ -722,27 +842,48 @@ export function buildRenderPlan(project: Project, options: RenderPlanOptions): E
         warnings.push(`Asset "${asset.label}" has no audio and was skipped on the audio track.`);
         continue;
       }
-      const durationMs = clipDurationMs(clip);
-      const inputIndex = addInput(assetPath, false, durationMs, { inMs: clip.inMs, outMs: clip.outMs });
       const startMs = Math.max(0, clip.startMs ?? 0);
+      const placedDurationMs = clipDurationMs(clip);
+      // Audio never extends the export: a bed that runs past the picture is
+      // cut at the project end, and only a clip that starts after the picture
+      // is dropped altogether.
+      if (startMs >= projectEndMs) {
+        warnings.push(
+          `Audio clip "${asset.label}" starts at ${startMs} ms, after the project ends (${projectEndMs} ms), and was skipped.`,
+        );
+        continue;
+      }
+      const cutAtProjectEnd = startMs + placedDurationMs > projectEndMs;
+      const durationMs = cutAtProjectEnd ? projectEndMs - startMs : placedDurationMs;
+      const speed = clampSpeed(clip.speed);
+      // `atrim` works in source time, so a shortened clip keeps the matching
+      // source span after the speed change.
+      const sourceSpanMs = cutAtProjectEnd
+        ? Math.min(clip.outMs - clip.inMs, Math.round(durationMs * speed))
+        : clip.outMs - clip.inMs;
+      const inputIndex = addInput(assetPath, false, durationMs, { inMs: clip.inMs, outMs: clip.outMs });
       const startSec = startMs / 1000;
       const durationSec = durationMs / 1000;
-      const fadeInMs = Math.max(0, clip.audioFadeInMs ?? 0);
-      const fadeOutMs = Math.max(0, clip.audioFadeOutMs ?? 0);
+      const rawInMs = Math.max(0, clip.audioFadeInMs ?? 0);
+      let rawOutMs = Math.max(0, clip.audioFadeOutMs ?? 0);
+      if (cutAtProjectEnd) {
+        // Never cut a live audio bed without a ramp: 300 ms of fade-out unless
+        // the user already asked for a longer one.
+        rawOutMs = Math.max(rawOutMs, Math.min(AUTO_CUT_FADE_MS, durationMs));
+      }
+      const { fadeInMs, fadeOutMs } = resolveFades(durationMs, rawInMs, rawOutMs);
 
       const audioFilters = [
-        `[${inputIndex}:a]atrim=start=0.000:end=${sec(clip.outMs - clip.inMs)}`,
+        `[${inputIndex}:a]atrim=start=0.000:end=${sec(sourceSpanMs)}`,
         'asetpts=PTS-STARTPTS',
         `volume=${num(volume)}`,
-        ...atempoChain(clampSpeed(clip.speed)),
+        ...atempoChain(speed),
         `adelay=${startMs}|${startMs}`,
       ];
       if (fadeInMs > 0) {
-        audioFilters.push(
-          `afade=t=in:st=${startSec.toFixed(3)}:d=${(Math.min(fadeInMs, durationMs) / 1000).toFixed(3)}`,
-        );
+        audioFilters.push(`afade=t=in:st=${startSec.toFixed(3)}:d=${(fadeInMs / 1000).toFixed(3)}`);
       }
-      if (fadeOutMs > 0 && fadeOutMs <= durationMs) {
+      if (fadeOutMs > 0) {
         const fadeOutStart = startSec + durationSec - fadeOutMs / 1000;
         audioFilters.push(`afade=t=out:st=${fadeOutStart.toFixed(3)}:d=${(fadeOutMs / 1000).toFixed(3)}`);
       }

@@ -47,14 +47,14 @@ describe('audit: transition-aware timeline math', () => {
     expect(timelineDurationMs(project)).toBe(2500);
   });
 
-  it('ignores a muted audio track when sizing the project', () => {
+  it('sizes the project by its picture, not by a longer music bed', () => {
     const project = withVideo([clip('c1', 'a1', 0, 5000)], [asset('a1', 'video', 5000), asset('m1', 'audio', 60000)]);
     const audio = project.tracks.find((track) => track.kind === 'audio')!;
     audio.clips = [clip('c9', 'm1', 0, 60000)];
+    // Audio is trimmed at the project end, so a long bed never adds a black tail.
+    expect(projectDurationMs(project)).toBe(5000);
     audio.muted = true;
     expect(projectDurationMs(project)).toBe(5000);
-    audio.muted = false;
-    expect(projectDurationMs(project)).toBe(60000);
   });
 });
 
@@ -142,5 +142,24 @@ describe('audit: session validation', () => {
     const session = EditSession.create('Round trip');
     const again = EditSession.fromJSON(session.toJSON());
     expect(again.project.name).toBe('Round trip');
+  });
+
+  it('rejects set_clip_speed when it shrinks a clip below 100ms (Y-01)', () => {
+    const project = withVideo([{ id: 'c1', assetId: 'v1', inMs: 0, outMs: 300, effects: [] }], [asset('v1', 'video', 2000)]);
+    const clipId = project.tracks[0]!.clips[0]!.id;
+    const result = applyCommand(project, { op: 'set_clip_speed', clipId, speed: 4 });
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects ffmpeg filter injection in text style colors (Y-02)', () => {
+    const project = createEmptyProject('Colors');
+    const result = applyCommand(project, {
+      op: 'add_text',
+      text: 'Hello',
+      startMs: 0,
+      durationMs: 2000,
+      style: { color: "white,drawtext=text='X':x=0:y=0" },
+    });
+    expect(result.ok).toBe(false);
   });
 });

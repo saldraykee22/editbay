@@ -2,9 +2,9 @@
 
 **The AI cutting room for brands.** A local-first, open-source video studio where a coding agent edits your timeline — and learns how your brand looks, sounds and sells.
 
-> Status: **v0.1 preview**. The editing core, FFmpeg renderer and agent harness work end to end. Expect rough edges; the roadmap is in [docs/roadmap.md](docs/roadmap.md).
+> Status: **v0.2.0-beta.1**. The editing core, FFmpeg renderer, overlays, captions, MCP server and agent harness work end to end (587 passing tests). Expect rough edges; the roadmap is in [docs/roadmap.md](docs/roadmap.md).
 
-![Editbay with an agent edit applied](docs/screenshots/app-agent.png)
+![Editbay studio workspace](docs/screenshots/app-demo.png)
 
 ## Why another editor
 

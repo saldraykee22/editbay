@@ -1,5 +1,5 @@
 import type { Project } from '@editbay/core';
-import { clipStartMsOnTrack, trackDurationMs } from '@editbay/core';
+import { clipStartMsOnTrack, projectDurationMs, trackDurationMs } from '@editbay/core';
 import type { AgentSettings, BrandProfile, Skill } from './types';
 
 export interface PromptSelection {
@@ -110,7 +110,8 @@ export function summarizeProject(
   return {
     name: project.name,
     canvas: { ...project.canvas },
-    durationMs: tracks.reduce((max, track) => Math.max(max, track.durationMs), 0),
+    // Same rule as export and preview: audio never stretches the project.
+    durationMs: projectDurationMs(project),
     ...(project.brandId !== undefined ? { brandId: project.brandId } : {}),
     assets,
     tracks: tracks.map((track) => ({
@@ -249,20 +250,23 @@ function commandReferenceSection(): string {
     '- `delete_clip`: clipId',
     '- `set_volume`: clipId, volume (0..2)',
     '- `set_audio_start`: clipId, startMs',
+    '- `set_audio_fade`: clipId, and any of fadeInMs, fadeOutMs (0..10000, never longer than the clip; audio clips and main video clips)',
     '- `set_clip_speed`: clipId, speed (0.25..4)',
     '- `set_clip_transform`: clipId, transform {x, y, scale, rotation, opacity}',
+    '- `add_overlay`: assetId, startMs, durationMs, x, y (0..1 canvas coordinates, overlay centred on the point), scale (0.05..1 of canvas width), opacity? (0..1, default 1). Images and videos only; a video overlay cannot run past its source length.',
+    '- `set_overlay`: clipId, and any of startMs, durationMs, x, y, scale, opacity',
     '- `add_text`: text, startMs, durationMs, style?, animation? (none|fade|rise|typewriter)',
     '- `edit_text`: itemId, text?, startMs?, durationMs?, style?, animation?',
     '- `delete_text`: itemId',
     '- `add_audio`: assetId, startMs?, inMs?, outMs?, volume?, fadeInMs?, fadeOutMs?',
-    '- `add_effect`: clipId, effect {type, params?, startMs?, durationMs?}',
+    '- `add_effect`: clipId, effect {type, params?, startMs?, durationMs?} (video effects; an audio clip needs set_audio_fade instead)',
     '- `remove_effect`: clipId, effectId',
     '- `add_transition`: clipId (the outgoing clip), transition {type, durationMs, params?}',
     '- `remove_transition`: clipId',
     '- `set_canvas`: width, height, fps?',
     '- `set_project_name`: name',
     '',
-    'Main video-track clips are sequential (order defines time), and a transition overlaps the next clip by its duration. Audio clips use absolute `startMs`. Text items use `startMs`/`durationMs`.',
+    'Main video-track clips are sequential (order defines time), and a transition overlaps the next clip by its duration. Overlay clips (`add_overlay`) use absolute `startMs` and draw above the main picture but below text. Audio clips use absolute `startMs`. Text items use `startMs`/`durationMs`.',
     '',
     'Example: `[{"op":"trim_clip","clipId":"c_abc","inMs":0,"outMs":2000},{"op":"add_text","text":"Merhaba","startMs":0,"durationMs":2000}]`',
   ].join('\n');

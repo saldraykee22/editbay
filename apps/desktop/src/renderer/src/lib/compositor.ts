@@ -9,7 +9,12 @@ import {
   type TextStyle,
   type TextItem,
 } from '@editbay/core';
-import type { EffectCatalog, FrameStyle } from '@editbay/effects';
+import {
+  transitionFrame,
+  type EffectCatalog,
+  type FrameStyle,
+  type TransitionLayer,
+} from '@editbay/effects';
 
 export type MediaElement = HTMLVideoElement | HTMLAudioElement | HTMLImageElement;
 
@@ -85,7 +90,7 @@ export function activeClipAt(project: Project, timeMs: number): ActiveClip | nul
 export function activeAudioClipsAt(project: Project, timeMs: number): ActiveClip[] {
   const active: ActiveClip[] = [];
   for (const track of project.tracks) {
-    if (track.kind !== 'audio' || track.hidden) continue;
+    if (track.kind !== 'audio' || track.hidden || track.muted) continue;
     for (const clip of track.clips) {
       const asset = project.assets.find((a) => a.id === clip.assetId);
       if (!asset) continue;
@@ -100,7 +105,39 @@ export function activeAudioClipsAt(project: Project, timeMs: number): ActiveClip
         durationMs,
         endMs: startMs + durationMs,
         transitionOutMs: 0,
-        trackMuted: track.muted === true,
+        trackMuted: false,
+        localMs: timeMs - startMs,
+      });
+    }
+  }
+  return active;
+}
+
+/**
+ * Overlay-track clips visible at `timeMs`, bottom-most track first. Overlay
+ * clips are placed absolutely with `startMs` and keep their placement in
+ * `Transform` (offsets from the canvas centre), so preview and export share
+ * the same geometry.
+ */
+export function activeOverlayClipsAt(project: Project, timeMs: number): ActiveClip[] {
+  const active: ActiveClip[] = [];
+  for (const track of project.tracks) {
+    if (track.kind !== 'overlay' || track.hidden) continue;
+    for (const clip of track.clips) {
+      const asset = project.assets.find((a) => a.id === clip.assetId);
+      if (!asset || asset.kind === 'audio') continue;
+      const startMs = Math.max(0, clip.startMs ?? 0);
+      const durationMs = clipTimelineDurationMs(clip);
+      if (timeMs < startMs || timeMs >= startMs + durationMs) continue;
+      active.push({
+        clip,
+        asset,
+        trackId: track.id,
+        startMs,
+        durationMs,
+        endMs: startMs + durationMs,
+        transitionOutMs: 0,
+        trackMuted: false,
         localMs: timeMs - startMs,
       });
     }
@@ -477,6 +514,76 @@ function drawClipLayer(
   ctx.restore();
 }
 
+/**
+ * Draws one overlay clip: width is `transform.scale` of the canvas width,
+ * height keeps the source aspect ratio, and the layer is centred on
+ * `transform.x`/`y` (already offsets from the canvas centre).
+ */
+function drawOverlayLayer(
+  ctx: CanvasRenderingContext2D,
+  active: ActiveClip,
+  projectWidth: number,
+  projectHeight: number,
+  options: DrawOptions,
+): void {
+  const element = options.media.get(active.asset.id);
+  const transform = { ...DEFAULT_TRANSFORM, ...(active.clip.transform ?? {}) };
+  const scale = Math.min(1, Math.max(0.05, transform.scale ?? 1));
+  const opacity = Math.max(0, Math.min(1, transform.opacity ?? 1));
+  const size = mediaSize(element);
+  if (!isDrawableMedia(element) || size.width <= 0 || size.height <= 0) return;
+
+  const drawWidth = projectWidth * scale;
+  const drawHeight = drawWidth * (size.height / size.width);
+
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  ctx.translate(
+    projectWidth / 2 + transform.x * projectWidth,
+    projectHeight / 2 + transform.y * projectHeight,
+  );
+  try {
+    ctx.drawImage(element, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
+  } catch {
+    // Video not ready yet.
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws one side of a transition. Clip and offset/scale are applied in canvas
+ * space, then the regular clip layer (transform + effects) paints on top.
+ */
+function drawTransitionLayer(
+  ctx: CanvasRenderingContext2D,
+  active: ActiveClip,
+  layer: TransitionLayer,
+  projectWidth: number,
+  projectHeight: number,
+  options: DrawOptions,
+): void {
+  if (layer.alpha <= 0) return;
+  const clip = layer.clip;
+  if (clip && (clip.kind === 'circle' ? clip.r <= 0 : clip.w <= 0 || clip.h <= 0)) return;
+
+  ctx.save();
+  if (clip) {
+    ctx.beginPath();
+    if (clip.kind === 'rect') ctx.rect(clip.x, clip.y, clip.w, clip.h);
+    else ctx.arc(clip.cx, clip.cy, clip.r, 0, Math.PI * 2);
+    ctx.clip();
+  }
+  if (layer.scale !== 1) {
+    ctx.translate(projectWidth / 2 + layer.dx, projectHeight / 2 + layer.dy);
+    ctx.scale(layer.scale, layer.scale);
+    ctx.translate(-projectWidth / 2, -projectHeight / 2);
+  } else if (layer.dx !== 0 || layer.dy !== 0) {
+    ctx.translate(layer.dx, layer.dy);
+  }
+  drawClipLayer(ctx, active, layer.alpha, projectWidth, projectHeight, options);
+  ctx.restore();
+}
+
 export function drawFrame(
   ctx: CanvasRenderingContext2D,
   project: Project,
@@ -496,16 +603,24 @@ export function drawFrame(
   if (active.length === 1 && active[0]) {
     drawClipLayer(ctx, active[0], 1, projectWidth, projectHeight, options);
   } else if (active.length > 1) {
-    // Crossfade preview across `transitionOut`. Non-fade transition names share
-    // this neutral dissolve; the export still applies the real xfade.
+    // Real transition geometry: the same instructions the engine feeds to
+    // ffmpeg `xfade` (circleopen/zoomin are close approximations, see
+    // transition-preview.ts), so the preview shows the transition the export uses.
     const first = active[0];
     const second = active[1];
     if (first && second) {
       const overlap = Math.max(1, first.endMs - second.startMs);
       const progress = Math.max(0, Math.min(1, (timeMs - second.startMs) / overlap));
-      drawClipLayer(ctx, first, 1 - progress, projectWidth, projectHeight, options);
-      drawClipLayer(ctx, second, progress, projectWidth, projectHeight, options);
+      const transition = first.clip.transitionOut;
+      const xfade = (transition && catalog.transition(transition.type)?.xfade) || 'fade';
+      const frame = transitionFrame(xfade, progress, projectWidth, projectHeight);
+      drawTransitionLayer(ctx, first, frame.outgoing, projectWidth, projectHeight, options);
+      drawTransitionLayer(ctx, second, frame.incoming, projectWidth, projectHeight, options);
     }
+  }
+
+  for (const entry of activeOverlayClipsAt(project, timeMs)) {
+    drawOverlayLayer(ctx, entry, projectWidth, projectHeight, options);
   }
 
   for (const item of textItemsAt(project, timeMs)) {

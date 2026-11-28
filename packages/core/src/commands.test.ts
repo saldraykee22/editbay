@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyCommand,
   createEmptyProject,
+  EditSession,
   findAsset,
   findClip,
   mainVideoTrack,
@@ -447,6 +448,233 @@ describe('clip properties', () => {
   });
 });
 
+describe('overlay clips', () => {
+  const overlayClipOf = (project: Project, clipId: string) => findClip(project, clipId);
+
+  it('adds an overlay and maps canvas coordinates onto the clip transform', () => {
+    const result = applyOk(baseProject(), {
+      op: 'add_overlay',
+      assetId: IMAGE.id,
+      startMs: 1000,
+      durationMs: 4000,
+      x: 0.85,
+      y: 0.1,
+      scale: 0.2,
+    });
+
+    const clipId = result.createdIds.clip ?? '';
+    const location = overlayClipOf(result.project, clipId);
+    expect(location?.track.kind).toBe('overlay');
+    expect(location?.clip.startMs).toBe(1000);
+    expect(location?.clip.inMs).toBe(0);
+    expect(location?.clip.outMs).toBe(4000);
+    expect(location?.clip.transform).toEqual({
+      x: 0.35,
+      y: -0.4,
+      scale: 0.2,
+      rotation: 0,
+      opacity: 1,
+    });
+    expect(result.changes.join(' ')).toContain('Added overlay');
+  });
+
+  it('keeps an explicit opacity', () => {
+    const result = applyOk(baseProject(), {
+      op: 'add_overlay',
+      assetId: IMAGE.id,
+      startMs: 0,
+      durationMs: 1000,
+      x: 0.5,
+      y: 0.5,
+      scale: 0.3,
+      opacity: 0.4,
+    });
+    expect(overlayClipOf(result.project, result.createdIds.clip ?? '')?.clip.transform?.opacity).toBe(0.4);
+  });
+
+  it('rejects audio assets and geometry outside the allowed ranges', () => {
+    const project = baseProject();
+    const base = {
+      op: 'add_overlay' as const,
+      assetId: IMAGE.id,
+      startMs: 0,
+      durationMs: 1000,
+      x: 0.5,
+      y: 0.5,
+      scale: 0.2,
+    };
+
+    const audio = applyCommand(project, { ...base, assetId: MUSIC.id });
+    expect(audio.ok).toBe(false);
+    if (!audio.ok) expect(audio.error.code).toBe('invalid');
+
+    for (const patch of [
+      { x: 1.2 },
+      { x: -0.1 },
+      { y: 1.5 },
+      { scale: 0.01 },
+      { scale: 1.5 },
+      { opacity: 1.5 },
+      { startMs: 600_001 },
+      { durationMs: 50 },
+    ]) {
+      const result = applyCommand(project, { ...base, ...patch });
+      expect(result.ok, JSON.stringify(patch)).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('out_of_range');
+    }
+
+    const missingRange = applyCommand(project, { ...base, scale: Number.NaN });
+    expect(missingRange.ok).toBe(false);
+  });
+
+  it('limits a video overlay to the source length but leaves images unbounded', () => {
+    const project = baseProject();
+    const tooLong = applyCommand(project, {
+      op: 'add_overlay',
+      assetId: VIDEO.id,
+      startMs: 0,
+      durationMs: 5001,
+      x: 0.5,
+      y: 0.5,
+      scale: 0.2,
+    });
+    expect(tooLong.ok).toBe(false);
+    if (!tooLong.ok) expect(tooLong.error.code).toBe('out_of_range');
+
+    const video = applyOk(project, {
+      op: 'add_overlay',
+      assetId: VIDEO.id,
+      startMs: 0,
+      durationMs: 5000,
+      x: 0.5,
+      y: 0.5,
+      scale: 0.2,
+    });
+    expect(overlayClipOf(video.project, video.createdIds.clip ?? '')?.clip.outMs).toBe(5000);
+
+    // An image has no source timeline, so its overlay duration is free.
+    const image = applyOk(project, {
+      op: 'add_overlay',
+      assetId: IMAGE.id,
+      startMs: 0,
+      durationMs: 9000,
+      x: 0.5,
+      y: 0.5,
+      scale: 0.2,
+    });
+    expect(overlayClipOf(image.project, image.createdIds.clip ?? '')?.clip.outMs).toBe(9000);
+  });
+
+  it('updates position, scale, opacity, timing and duration in place', () => {
+    const added = applyOk(baseProject(), {
+      op: 'add_overlay',
+      assetId: IMAGE.id,
+      startMs: 1000,
+      durationMs: 2000,
+      x: 0.85,
+      y: 0.1,
+      scale: 0.2,
+    });
+    const clipId = added.createdIds.clip ?? '';
+
+    const updated = applyOk(added.project, {
+      op: 'set_overlay',
+      clipId,
+      startMs: 2500,
+      durationMs: 1500,
+      x: 0.2,
+      y: 0.3,
+      scale: 0.5,
+      opacity: 0.5,
+    });
+    const clip = overlayClipOf(updated.project, clipId)?.clip;
+    expect(clip?.startMs).toBe(2500);
+    expect((clip?.outMs ?? 0) - (clip?.inMs ?? 0)).toBe(1500);
+    expect(clip?.transform).toEqual({
+      x: -0.3,
+      y: -0.2,
+      scale: 0.5,
+      rotation: 0,
+      opacity: 0.5,
+    });
+    expect(updated.changes.join(' ')).toContain('Adjusted transform');
+  });
+
+  it('validates set_overlay ranges, target track and video duration', () => {
+    const added = applyOk(baseProject(), {
+      op: 'add_overlay',
+      assetId: VIDEO.id,
+      startMs: 0,
+      durationMs: 3000,
+      x: 0.5,
+      y: 0.5,
+      scale: 0.2,
+    });
+    const clipId = added.createdIds.clip ?? '';
+
+    for (const patch of [
+      { x: 2 },
+      { y: -1 },
+      { scale: 0 },
+      { opacity: -0.1 },
+      { durationMs: 5001 },
+      { startMs: -1 },
+    ]) {
+      const result = applyCommand(added.project, { op: 'set_overlay', clipId, ...patch });
+      expect(result.ok, JSON.stringify(patch)).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('out_of_range');
+    }
+
+    const empty = applyCommand(added.project, { op: 'set_overlay', clipId });
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.error.code).toBe('invalid');
+
+    const { project, clipId: videoClipId } = projectWithClip();
+    const wrongTrack = applyCommand(project, { op: 'set_overlay', clipId: videoClipId, x: 0.5 });
+    expect(wrongTrack.ok).toBe(false);
+    if (!wrongTrack.ok) expect(wrongTrack.error.code).toBe('invalid');
+  });
+
+  it('deletes overlay clips with the shared delete_clip command', () => {
+    const added = applyOk(baseProject(), {
+      op: 'add_overlay',
+      assetId: IMAGE.id,
+      startMs: 0,
+      durationMs: 1000,
+      x: 0.5,
+      y: 0.5,
+      scale: 0.2,
+    });
+    const clipId = added.createdIds.clip ?? '';
+    const deleted = applyOk(added.project, { op: 'delete_clip', clipId });
+    expect(overlayClipOf(deleted.project, clipId)).toBeNull();
+    expect(deleted.changes.join(' ')).toContain('Removed overlay');
+  });
+
+  it('undoes and redoes an overlay edit', () => {
+    const session = new EditSession(baseProject());
+    const result = session.apply({
+      op: 'add_overlay',
+      assetId: IMAGE.id,
+      startMs: 500,
+      durationMs: 1000,
+      x: 0.5,
+      y: 0.5,
+      scale: 0.25,
+    });
+    expect(result.ok).toBe(true);
+    const clipId = result.ok ? result.createdIds.clip ?? '' : '';
+    const overlayClips = () => session.project.tracks.find((track) => track.kind === 'overlay')?.clips ?? [];
+    expect(overlayClips()).toHaveLength(1);
+
+    expect(session.undo()).toBe(true);
+    expect(overlayClips()).toHaveLength(0);
+
+    expect(session.redo()).toBe(true);
+    expect(overlayClips().map((clip) => clip.id)).toEqual([clipId]);
+  });
+});
+
 describe('text items', () => {
   it('adds text with default style and animation', () => {
     const result = applyOk(createEmptyProject(), {
@@ -537,6 +765,117 @@ describe('add_audio', () => {
   });
 });
 
+describe('set_audio_fade', () => {
+  function projectWithAudio(): { project: Project; clipId: string } {
+    const added = applyOk(baseProject(), { op: 'add_audio', assetId: MUSIC.id });
+    return { project: added.project, clipId: added.createdIds.clip ?? '' };
+  }
+
+  it('sets the fade-out on an audio clip and reports it in the change summary', () => {
+    const { project, clipId } = projectWithAudio();
+    const result = applyOk(project, { op: 'set_audio_fade', clipId, fadeOutMs: 1000 });
+    expect(findClip(result.project, clipId)?.clip.audioFadeOutMs).toBe(1000);
+    expect(result.changes).toContain("Set audio fade on 'music.mp3' (out 1.0s)");
+  });
+
+  it('keeps an omitted fade field unchanged', () => {
+    const { project, clipId } = projectWithAudio();
+    const faded = applyOk(project, {
+      op: 'set_audio_fade',
+      clipId,
+      fadeInMs: 500,
+      fadeOutMs: 1200,
+    });
+    const updated = applyOk(faded.project, { op: 'set_audio_fade', clipId, fadeInMs: 0 });
+    const clip = findClip(updated.project, clipId)?.clip;
+    expect(clip?.audioFadeInMs).toBe(0);
+    expect(clip?.audioFadeOutMs).toBe(1200);
+    expect(updated.changes).toEqual(["Set audio fade on 'music.mp3' (out 1.2s)"]);
+  });
+
+  it('works on a main video clip (clip audio)', () => {
+    const { project, clipId } = projectWithClip();
+    const result = applyOk(project, {
+      op: 'set_audio_fade',
+      clipId,
+      fadeInMs: 400,
+      fadeOutMs: 800,
+    });
+    const clip = findClip(result.project, clipId)?.clip;
+    expect(clip?.audioFadeInMs).toBe(400);
+    expect(clip?.audioFadeOutMs).toBe(800);
+  });
+
+  it('rejects empty, too-long and above-maximum fades', () => {
+    const { project, clipId } = projectWithAudio();
+
+    const empty = applyCommand(project, { op: 'set_audio_fade', clipId });
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.error.code).toBe('invalid');
+
+    const tooLong = applyCommand(project, { op: 'set_audio_fade', clipId, fadeOutMs: 9000 });
+    expect(tooLong.ok).toBe(false);
+    if (!tooLong.ok) {
+      expect(tooLong.error.code).toBe('out_of_range');
+      expect(tooLong.error.message).toContain('8000ms');
+    }
+
+    const aboveMax = applyCommand(project, { op: 'set_audio_fade', clipId, fadeInMs: 11_000 });
+    expect(aboveMax.ok).toBe(false);
+    if (!aboveMax.ok) expect(aboveMax.error.code).toBe('out_of_range');
+  });
+
+  it('rejects overlay clips and unknown clip ids', () => {
+    const overlay = applyOk(baseProject(), {
+      op: 'add_overlay',
+      assetId: IMAGE.id,
+      startMs: 0,
+      durationMs: 1000,
+      x: 0.5,
+      y: 0.5,
+      scale: 0.3,
+    });
+    const rejected = applyCommand(overlay.project, {
+      op: 'set_audio_fade',
+      clipId: overlay.createdIds.clip ?? '',
+      fadeOutMs: 500,
+    });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.error.code).toBe('invalid');
+
+    const missing = applyCommand(baseProject(), {
+      op: 'set_audio_fade',
+      clipId: 'c_missing',
+      fadeOutMs: 500,
+    });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.error.code).toBe('not_found');
+
+    const still = applyOk(baseProject(), { op: 'import_clip', assetId: IMAGE.id });
+    const silent = applyCommand(still.project, {
+      op: 'set_audio_fade',
+      clipId: still.createdIds.clip ?? '',
+      fadeOutMs: 500,
+    });
+    expect(silent.ok).toBe(false);
+    if (!silent.ok) expect(silent.error.message).toContain('has no audio');
+  });
+
+  it('round-trips through undo and redo in the session', () => {
+    const session = new EditSession(baseProject());
+    const added = session.apply({ op: 'add_audio', assetId: MUSIC.id });
+    expect(added.ok).toBe(true);
+    const clipId = added.ok ? added.createdIds.clip ?? '' : '';
+    const fade = session.apply({ op: 'set_audio_fade', clipId, fadeOutMs: 1500 });
+    expect(fade.ok).toBe(true);
+    expect(findClip(session.project, clipId)?.clip.audioFadeOutMs).toBe(1500);
+    expect(session.undo()).toBe(true);
+    expect(findClip(session.project, clipId)?.clip.audioFadeOutMs).toBe(0);
+    expect(session.redo()).toBe(true);
+    expect(findClip(session.project, clipId)?.clip.audioFadeOutMs).toBe(1500);
+  });
+});
+
 describe('effects and transitions', () => {
   it('adds an effect with a window inside the clip', () => {
     const { project, clipId } = projectWithClip();
@@ -560,6 +899,55 @@ describe('effects and transitions', () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('out_of_range');
+  });
+
+  it('rejects a video effect on an audio clip and points at set_audio_fade', () => {
+    const added = applyOk(baseProject(), { op: 'add_audio', assetId: MUSIC.id });
+    const audioClipId = added.createdIds.clip ?? '';
+    const fade = {
+      op: 'add_effect',
+      clipId: audioClipId,
+      effect: { type: 'fade', params: { outMs: 1000 } },
+    } as const;
+
+    // A declared video target and the default (no declared target) both reject.
+    for (const options of [undefined, { effectTarget: () => 'video' as const }]) {
+      const result = applyCommand(added.project, fade, options);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('invalid');
+        expect(result.error.message).toContain('cannot be added to audio clip');
+        expect(result.error.message).toContain('use set_audio_fade for audio fades');
+      }
+    }
+    expect(findClip(added.project, audioClipId)?.clip.effects).toHaveLength(0);
+  });
+
+  it('accepts audio-targeted effects on audio clips and video effects on video clips', () => {
+    const added = applyOk(baseProject(), { op: 'add_audio', assetId: MUSIC.id });
+    const audioClipId = added.createdIds.clip ?? '';
+    const onAudio = applyCommand(
+      added.project,
+      { op: 'add_effect', clipId: audioClipId, effect: { type: 'duck' } },
+      { effectTarget: () => 'audio' },
+    );
+    expect(onAudio.ok).toBe(true);
+
+    const { project, clipId } = projectWithClip();
+    const onVideo = applyCommand(
+      project,
+      { op: 'add_effect', clipId, effect: { type: 'duck' } },
+      { effectTarget: () => 'both' },
+    );
+    expect(onVideo.ok).toBe(true);
+
+    const audioOnlyOnVideo = applyCommand(
+      project,
+      { op: 'add_effect', clipId, effect: { type: 'duck' } },
+      { effectTarget: () => 'audio' },
+    );
+    expect(audioOnlyOnVideo.ok).toBe(false);
+    if (!audioOnlyOnVideo.ok) expect(audioOnlyOnVideo.error.code).toBe('invalid');
   });
 
   it('reports not_found when removing a missing effect', () => {
@@ -648,6 +1036,85 @@ describe('canvas and project name', () => {
     const empty = applyCommand(project, { op: 'set_project_name', name: '   ' });
     expect(empty.ok).toBe(false);
     if (!empty.ok) expect(empty.error.code).toBe('out_of_range');
+  });
+});
+
+describe('set_track', () => {
+  it('mutes and unmutes audio and video tracks with change summaries', () => {
+    const project = createEmptyProject();
+    const audioId = project.tracks.find((track) => track.kind === 'audio')?.id ?? '';
+    const videoId = project.tracks.find((track) => track.kind === 'video')?.id ?? '';
+
+    const mutedAudio = applyOk(project, { op: 'set_track', trackId: audioId, muted: true });
+    expect(mutedAudio.project.tracks.find((track) => track.id === audioId)?.muted).toBe(true);
+    expect(mutedAudio.changes).toEqual(['Muted audio track']);
+
+    const unmutedAudio = applyOk(mutedAudio.project, { op: 'set_track', trackId: audioId, muted: false });
+    expect(unmutedAudio.project.tracks.find((track) => track.id === audioId)?.muted).toBe(false);
+    expect(unmutedAudio.changes).toEqual(['Unmuted audio track']);
+
+    const mutedVideo = applyOk(project, { op: 'set_track', trackId: videoId, muted: true });
+    expect(mutedVideo.project.tracks.find((track) => track.id === videoId)?.muted).toBe(true);
+    expect(mutedVideo.changes).toEqual(['Muted video track']);
+  });
+
+  it('hides and shows video, overlay and text tracks with change summaries', () => {
+    const project = createEmptyProject();
+    for (const kind of ['video', 'overlay', 'text'] as const) {
+      const trackId = project.tracks.find((track) => track.kind === kind)?.id ?? '';
+      const hidden = applyOk(project, { op: 'set_track', trackId, hidden: true });
+      expect(hidden.project.tracks.find((track) => track.id === trackId)?.hidden).toBe(true);
+      expect(hidden.changes).toEqual([`Hid ${kind} track`]);
+
+      const shown = applyOk(hidden.project, { op: 'set_track', trackId, hidden: false });
+      expect(shown.project.tracks.find((track) => track.id === trackId)?.hidden).toBe(false);
+      expect(shown.changes).toEqual([`Showed ${kind} track`]);
+    }
+  });
+
+  it('rejects invalid muted/hidden and track kind combinations', () => {
+    const project = createEmptyProject();
+    const audioId = project.tracks.find((track) => track.kind === 'audio')?.id ?? '';
+    const overlayId = project.tracks.find((track) => track.kind === 'overlay')?.id ?? '';
+    const textId = project.tracks.find((track) => track.kind === 'text')?.id ?? '';
+
+    for (const command of [
+      { op: 'set_track' as const, trackId: audioId, hidden: true },
+      { op: 'set_track' as const, trackId: overlayId, muted: true },
+      { op: 'set_track' as const, trackId: textId, muted: true },
+    ]) {
+      const result = applyCommand(project, command);
+      expect(result.ok, JSON.stringify(command)).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('invalid');
+    }
+  });
+
+  it('rejects missing fields and non-existent tracks', () => {
+    const project = createEmptyProject();
+    const audioId = project.tracks.find((track) => track.kind === 'audio')?.id ?? '';
+
+    const empty = applyCommand(project, { op: 'set_track', trackId: audioId });
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.error.code).toBe('invalid');
+
+    const missing = applyCommand(project, { op: 'set_track', trackId: 't_missing', muted: true });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.error.code).toBe('not_found');
+  });
+
+  it('supports undo and redo through EditSession', () => {
+    const session = new EditSession(createEmptyProject());
+    const audioId = session.project.tracks.find((track) => track.kind === 'audio')?.id ?? '';
+
+    const result = session.apply({ op: 'set_track', trackId: audioId, muted: true });
+    expect(result.ok).toBe(true);
+    expect(session.project.tracks.find((track) => track.id === audioId)?.muted).toBe(true);
+
+    expect(session.undo()).toBe(true);
+    expect(Boolean(session.project.tracks.find((track) => track.id === audioId)?.muted)).toBe(false);
+
+    expect(session.redo()).toBe(true);
+    expect(session.project.tracks.find((track) => track.id === audioId)?.muted).toBe(true);
   });
 });
 

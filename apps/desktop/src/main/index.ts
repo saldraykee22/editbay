@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { exportProject, probeMedia, getFfmpegInfo, extractFrameDataUrl } from '@editbay/engine';
+import { exportProject, probeMedia, getFfmpegInfo, extractFrameDataUrl, extractPeaks } from '@editbay/engine';
 import { getProvider } from '@editbay/harness';
 import type {
   AppInfoDTO,
@@ -280,7 +280,7 @@ function fakeChatResponse(req: ChatRequestDTO): ChatResponseDTO {
   if (hasToolResult) {
     return { text: 'Trimmed the opening and added a title card.', toolCalls: [] };
   }
-  const firstClip = /"clipId":\s*"(c_[^"]+)"/.exec(req.messages.map((message) => message.content).join('\n'));
+  const firstClip = /"id":\s*"(c_[^"]+)"/.exec(req.messages.map((message) => message.content).join('\n'));
   const clipId = firstClip?.[1] ?? 'c_tour';
   return {
     text: '',
@@ -290,8 +290,8 @@ function fakeChatResponse(req: ChatRequestDTO): ChatResponseDTO {
         name: 'apply_commands',
         arguments: {
           commands: [
+            { op: 'trim_clip', clipId, inMs: 300, outMs: 2300 },
             { op: 'add_text', text: 'Editbay made this', startMs: 0, durationMs: 2200 },
-            { op: 'add_effect', clipId, effect: { type: 'fade', params: { inMs: 400, outMs: 400 } } },
           ],
         },
       },
@@ -299,15 +299,36 @@ function fakeChatResponse(req: ChatRequestDTO): ChatResponseDTO {
   };
 }
 
+function authorizeBrandLogoFromContent(content: string): void {
+  for (const line of content.split(/\r?\n/)) {
+    const match = /^\s*(?:logoPath|logo)\s*:\s*(.+)$/.exec(line);
+    if (!match) continue;
+    const raw = (match[1] ?? '').trim();
+    const unquoted = raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).replace(/\\\\/g, '\\') : raw.replace(/^'|'$/g, '');
+    if (looksLikeMediaPath(unquoted)) authorizeMedia([unquoted]);
+  }
+}
+
 function authorizeWorkspaceRecoveryAssets(): void {
   try {
     const file = join(workspaceRoot(), 'projects', 'current.json');
-    if (!existsSync(file)) return;
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { assets?: Array<{ uri?: unknown }> };
-    const uris = (parsed.assets ?? [])
-      .map((asset) => (typeof asset?.uri === 'string' ? asset.uri : null))
-      .filter((uri): uri is string => uri !== null);
-    if (uris.length > 0) authorizeMedia(uris);
+    if (existsSync(file)) {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as { assets?: Array<{ uri?: unknown }> };
+      const uris = (parsed.assets ?? [])
+        .map((asset) => (typeof asset?.uri === 'string' ? asset.uri : null))
+        .filter((uri): uri is string => uri !== null);
+      if (uris.length > 0) authorizeMedia(uris);
+    }
+    const brandsDir = join(workspaceRoot(), 'brands');
+    if (existsSync(brandsDir)) {
+      for (const entry of readdirSync(brandsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const identityFile = join(brandsDir, entry.name, 'identity.md');
+        if (existsSync(identityFile)) {
+          authorizeBrandLogoFromContent(readFileSync(identityFile, 'utf8'));
+        }
+      }
+    }
   } catch {
     // A corrupt recovery file is handled by the renderer; it must not block startup.
   }
@@ -366,6 +387,7 @@ function registerIpc(): void {
       arch: process.arch,
       ffmpegPath: info?.path ?? null,
       ffmpegVersion: info?.version ?? null,
+      ffmpegSource: info?.source ?? null,
       workspaceRoot: workspaceRoot(),
       userData: app.getPath('userData'),
     };
@@ -388,6 +410,11 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('media:pickLogo', async (): Promise<string | null> => {
+    if (process.env['EDITBAY_TEST_LOGO']) {
+      const testLogo = process.env['EDITBAY_TEST_LOGO'];
+      authorizeMedia([testLogo]);
+      return testLogo;
+    }
     const result = await dialog.showOpenDialog({
       title: 'Choose logo',
       properties: ['openFile'],
@@ -398,6 +425,19 @@ function registerIpc(): void {
     return path;
   });
 
+  // Bounded caches: filmstrip frames are data URLs, so an unbounded map would
+  // grow with every zoom level and clip the user ever looked at.
+  const CACHE_LIMIT = 600;
+  const frameCache = new Map<string, string>();
+  const peaksCache = new Map<string, number[]>();
+  const remember = <T,>(cache: Map<string, T>, key: string, value: T): void => {
+    if (cache.size >= CACHE_LIMIT) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(key, value);
+  };
+
   ipcMain.handle('media:probe', async (_e, path: string) => {
     assertMediaAllowed(path);
     return probeMedia(path);
@@ -406,6 +446,68 @@ function registerIpc(): void {
     assertMediaAllowed(path);
     return extractFrameDataUrl(path, atMs, width);
   });
+  ipcMain.handle(
+    'media:filmstrip',
+    async (
+      _e,
+      path: string,
+      opts?: { inMs?: number; outMs?: number; count?: number; width?: number } | number[],
+      widthArg?: number,
+    ): Promise<string[]> => {
+      assertMediaAllowed(path);
+      const normalized = normalizeFsPath(path);
+      let timestamps: number[] = [];
+      let frameWidth = 140;
+      if (Array.isArray(opts)) {
+        timestamps = opts.slice(0, 12).map((t) => Math.max(0, Math.round(Number(t) || 0)));
+        if (typeof widthArg === 'number' && widthArg > 0) frameWidth = Math.min(320, Math.round(widthArg));
+      } else {
+        const count = Math.max(1, Math.min(12, Math.floor(opts?.count ?? 4)));
+        const inMs = Math.max(0, Math.round(opts?.inMs ?? 0));
+        const outMs = Math.max(inMs + 100, Math.round(opts?.outMs ?? inMs + 1000));
+        if (typeof opts?.width === 'number' && opts.width > 0) frameWidth = Math.min(320, Math.round(opts.width));
+        const span = Math.max(100, outMs - inMs);
+        for (let i = 0; i < count; i += 1) {
+          timestamps.push(Math.round(inMs + ((i + 0.5) / count) * span));
+        }
+      }
+      const frames = await Promise.all(
+        timestamps.map(async (atMs) => {
+          const cacheKey = `${normalized}@${atMs}@${frameWidth}`;
+          const hit = frameCache.get(cacheKey);
+          if (hit) return hit;
+          try {
+            const dataUrl = await extractFrameDataUrl(path, atMs, frameWidth);
+            remember(frameCache, cacheKey, dataUrl);
+            return dataUrl;
+          } catch {
+            return '';
+          }
+        }),
+      );
+      return frames.filter(Boolean);
+    },
+  );
+  ipcMain.handle(
+    'media:peaks',
+    async (_e, path: string, opts?: { buckets?: number; inMs?: number; outMs?: number } | number): Promise<number[]> => {
+      assertMediaAllowed(path);
+      const bucketsRaw = typeof opts === 'number' ? opts : (opts?.buckets ?? 64);
+      const buckets = Math.max(8, Math.min(256, Math.round(bucketsRaw)));
+      const inMs = typeof opts === 'object' && opts !== null ? opts.inMs : undefined;
+      const outMs = typeof opts === 'object' && opts !== null ? opts.outMs : undefined;
+      const cacheKey = `${normalizeFsPath(path)}:${inMs ?? 0}:${outMs ?? 'end'}:${buckets}`;
+      const hit = peaksCache.get(cacheKey);
+      if (hit) return hit;
+      try {
+        const peaks = await extractPeaks(path, { buckets, inMs, outMs });
+        remember(peaksCache, cacheKey, peaks);
+        return peaks;
+      } catch {
+        return [];
+      }
+    },
+  );
 
   ipcMain.handle('dialog:saveVideo', async (_e, defaultName: string): Promise<string | null> => {
     if (process.env['EDITBAY_TEST_EXPORT']) {
@@ -623,8 +725,15 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     if (!process.env['EDITBAY_FFMPEG']) {
-      const bundled = join(process.resourcesPath, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
-      if (existsSync(bundled)) process.env['EDITBAY_FFMPEG'] = bundled;
+      const executable = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+      // electron-builder copies `resources/ffmpeg` to `<resources>/ffmpeg`
+      // (see build.extraResources in apps/desktop/package.json). Keep the flat
+      // location as a fallback for older packages.
+      const bundled = [
+        join(process.resourcesPath, 'ffmpeg', executable),
+        join(process.resourcesPath, executable),
+      ].find((candidate) => existsSync(candidate));
+      if (bundled) process.env['EDITBAY_FFMPEG'] = bundled;
     }
     protocol.handle('editbay-media', (request) => {
       const url = new URL(request.url);
