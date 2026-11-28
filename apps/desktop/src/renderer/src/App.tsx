@@ -386,7 +386,7 @@ export function App() {
                 status={agent.status}
                 connected={agent.connected}
                 providerLabel={providerPreset(settings.providerId).label.replace(/\s*\(CLI subscription\)/i, ' CLI')}
-                modelLabel={agent.connected ? (settings.model.split('/').pop() ?? settings.model) : 'Not connected'}
+                modelLabel={settings.model.split('/').pop() ?? settings.model}
                 autoApply={settings.autoApply}
                 usage={agent.usage}
                 contextPercent={agent.contextPercent}

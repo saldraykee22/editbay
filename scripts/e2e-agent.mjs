@@ -19,6 +19,20 @@ const app = await electron.launch({
   env: { ...process.env, EDITBAY_FAKE_LLM: '1' },
 });
 const page = await app.firstWindow();
+await page.evaluate(() => {
+  localStorage.setItem(
+    'editbay.settings.v1',
+    JSON.stringify({
+      providerId: 'claude-cli',
+      model: 'sonnet',
+      baseUrl: '',
+      autoApply: true,
+      temperature: 0.4,
+      showSafeArea: false,
+    }),
+  );
+});
+await page.reload();
 await page.waitForTimeout(1600);
 
 const before = await page.evaluate(() => document.body.innerText);

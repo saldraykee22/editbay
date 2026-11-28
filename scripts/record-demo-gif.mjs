@@ -32,6 +32,20 @@ const app = await electron.launch({
 
 const page = await app.firstWindow();
 await page.setViewportSize({ width: 1280, height: 800 });
+await page.evaluate(() => {
+  localStorage.setItem(
+    'editbay.settings.v1',
+    JSON.stringify({
+      providerId: 'claude-cli',
+      model: 'sonnet',
+      baseUrl: '',
+      autoApply: true,
+      temperature: 0.4,
+      showSafeArea: false,
+    }),
+  );
+});
+await page.reload();
 await page.waitForTimeout(1600);
 
 let frameIndex = 0;

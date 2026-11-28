@@ -279,12 +279,13 @@ async function probePicked(path: string): Promise<PickedMedia> {
 function fakeChatResponse(req: ChatRequestDTO): ChatResponseDTO {
   const hasToolResult = req.messages.some((message) => message.role === 'tool');
   if (hasToolResult) {
-    return { text: 'Trimmed the opening and added a title card.', toolCalls: [] };
+    return { text: 'Trimmed the opening and added a title card.', toolCalls: [], usage: { inputTokens: 620, outputTokens: 140 } };
   }
   const firstClip = /"id":\s*"(c_[^"]+)"/.exec(req.messages.map((message) => message.content).join('\n'));
   const clipId = firstClip?.[1] ?? 'c_tour';
   return {
     text: '',
+    usage: { inputTokens: 840, outputTokens: 210 },
     toolCalls: [
       {
         id: 'call_1',
