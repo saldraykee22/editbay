@@ -124,9 +124,29 @@ export function SettingsPanel({
           </datalist>
         </Field>
 
-        <Field label="Base URL">
-          <Input value={settings.baseUrl} onChange={(event) => update({ baseUrl: event.target.value })} />
-        </Field>
+        {!settings.providerId.endsWith('-cli') ? (
+          <Field label="Base URL">
+            <Input value={settings.baseUrl} onChange={(event) => update({ baseUrl: event.target.value })} />
+          </Field>
+        ) : null}
+
+        {settings.providerId.endsWith('-cli') ? (
+          <div className="proposal">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className="dot-live" />
+              <span style={{ fontSize: 12, fontWeight: 500 }}>Official local CLI bridge</span>
+            </div>
+            <div className="hint">
+              Runs your installed CLI in read-only mode using your existing subscription login. Editbay never reads
+              session tokens or cookies.
+            </div>
+            <div className="row">
+              <Button size="sm" variant="primary" onClick={test} disabled={testing} icon="bolt">
+                {testing ? 'Testing…' : 'Test CLI connection'}
+              </Button>
+            </div>
+          </div>
+        ) : null}
 
         {settings.providerId === 'openrouter' ? (
           <div className="proposal">
@@ -143,23 +163,27 @@ export function SettingsPanel({
           </div>
         ) : null}
 
-        <Field label="API key" hint={hasKey ? 'A key is stored for this provider.' : 'Stored in the OS keychain, never written to project files.'}>
-          <Input
-            type="password"
-            value={apiKey}
-            placeholder={hasKey ? '••••••••••••  (stored)' : 'sk-…'}
-            onChange={(event) => setKey(event.target.value)}
-          />
-        </Field>
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <Button size="sm" onClick={saveKey} icon="save">
-            Save key
-          </Button>
-          <Button size="sm" variant="ghost" onClick={test} disabled={testing} icon="bolt">
-            {testing ? 'Testing…' : 'Test connection'}
-          </Button>
-          {keychain === false ? <Chip tone="warn">Unencrypted storage</Chip> : null}
-        </div>
+        {!settings.providerId.endsWith('-cli') ? (
+          <>
+            <Field label="API key" hint={hasKey ? 'A key is stored for this provider.' : 'Stored in the OS keychain, never written to project files.'}>
+              <Input
+                type="password"
+                value={apiKey}
+                placeholder={hasKey ? '••••••••••••  (stored)' : 'sk-…'}
+                onChange={(event) => setKey(event.target.value)}
+              />
+            </Field>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <Button size="sm" onClick={saveKey} icon="save">
+                Save key
+              </Button>
+              <Button size="sm" variant="ghost" onClick={test} disabled={testing} icon="bolt">
+                {testing ? 'Testing…' : 'Test connection'}
+              </Button>
+              {keychain === false ? <Chip tone="warn">Unencrypted storage</Chip> : null}
+            </div>
+          </>
+        ) : null}
         {testResult ? (
           <div
             className="hint"

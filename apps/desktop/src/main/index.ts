@@ -12,7 +12,8 @@ import {
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { exportProject, probeMedia, getFfmpegInfo, extractFrameDataUrl, extractPeaks } from '@editbay/engine';
-import { getProvider } from '@editbay/harness';
+import { getProvider, isCliBridgeId } from '@editbay/harness';
+import { runCliBridge } from './cli-bridge';
 import type {
   AppInfoDTO,
   ChatRequestDTO,
@@ -653,6 +654,21 @@ function registerIpc(): void {
     const controller = new AbortController();
     if (req.requestId) activeLlmRequests.set(req.requestId, controller);
     try {
+      if (isCliBridgeId(req.providerId)) {
+        const response = await runCliBridge(
+          req.providerId,
+          {
+            model: req.model,
+            messages: req.messages,
+            tools: req.tools,
+            temperature: req.temperature,
+            maxTokens: req.maxTokens,
+            signal: controller.signal,
+          },
+          controller.signal,
+        );
+        return { text: response.text, toolCalls: response.toolCalls, usage: response.usage };
+      }
       const provider = getProvider(req.providerId);
       if (!provider) return { text: '', toolCalls: [], error: `Unknown provider: ${req.providerId}` };
       const stored = readSecrets()[`provider.${req.providerId}.apiKey`];

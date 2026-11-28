@@ -2,9 +2,9 @@
 
 **The AI cutting room for brands.** A local-first, open-source video studio where a coding agent edits your timeline — and learns how your brand looks, sounds and sells.
 
-> Status: **v0.2.0-beta.1**. The editing core, FFmpeg renderer, overlays, captions, MCP server and agent harness work end to end (587 passing tests). Expect rough edges; the roadmap is in [docs/roadmap.md](docs/roadmap.md).
+> Status: **v0.2.0-beta.2**. The editing core, FFmpeg renderer, overlays, captions, Local CLI Bridge (Claude Code / Codex / OpenCode), MCP server and agent harness work end to end (592 passing tests). Expect rough edges; the roadmap is in [docs/roadmap.md](docs/roadmap.md).
 
-![Editbay studio workspace](docs/screenshots/app-demo.png)
+![Editbay studio walkthrough](docs/screenshots/demo.gif)
 
 ## Why another editor
 
@@ -21,7 +21,7 @@ Think of it as the Cursor of video editors: a workspace where the agent and the 
 - **Desktop app** (Windows, Linux, macOS) built with Electron + React.
 - Import video / audio / images, timeline with trim, reorder, split, text overlays, music bed.
 - Real **FFmpeg export** (H.264/AAC, 1080×1920 default), with progress and honest preview/export differences.
-- **Agent panel**: describe the edit, the agent reads the project, applies commands, shows what changed. OpenRouter OAuth, your own API key, or a local model (LM Studio / Ollama).
+- **Agent panel**: describe the edit, the agent reads the project, applies commands, shows what changed. Supports **Local CLI subscriptions** (Claude Code, Codex CLI, OpenCode CLI — zero extra API keys), **OpenRouter OAuth**, **OpenCode Go**, **xAI (Grok)**, OpenAI, Anthropic, Gemini, Groq, or local models (LM Studio / Ollama).
 - **Brand memory**: `brands/<id>/identity.md` plus dated memory notes, all human-readable markdown.
 - **Skills**: `SKILL.md` playbooks the agent loads when the request matches — built-in ones for rough cuts, captions, end cards, colour looks, delivery specs and effect authoring.
 - **Effect system**: parametric effects with one definition shared by preview (canvas) and export (FFmpeg filters). The agent can author new effects as code.

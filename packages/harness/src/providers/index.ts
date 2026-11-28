@@ -4,6 +4,7 @@ import { createGeminiProvider, geminiProvider } from './gemini';
 import { createOpenAICompatibleProvider, openaiProvider } from './openai';
 
 export * from './base';
+export * from './cli';
 export * from './openai';
 export * from './anthropic';
 export * from './gemini';
