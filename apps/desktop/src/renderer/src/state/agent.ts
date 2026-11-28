@@ -22,11 +22,18 @@ function newId(): string {
     : `m_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 }
 
+export interface AgentUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
 export interface AgentController {
   entries: ChatEntry[];
   busy: boolean;
   status: string;
   connected: boolean;
+  usage: AgentUsage;
+  contextPercent: number;
   send: (text: string) => void;
   stop: () => void;
   applyProposal: (id: string) => void;
@@ -45,6 +52,7 @@ export function useAgentController({ store, settings }: { store: EditorStore; se
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [connected, setConnected] = useState(false);
+  const [usage, setUsage] = useState<AgentUsage>({ inputTokens: 0, outputTokens: 0 });
   const proposals = useRef(new Map<string, AgentCommand[]>());
   const controllerRef = useRef<AbortController | null>(null);
 
@@ -95,7 +103,16 @@ export function useAgentController({ store, settings }: { store: EditorStore; se
 
       const agent = new Agent({
         runtime,
-        provider: new IpcProvider({ providerId: settings.providerId, baseUrl: settings.baseUrl }),
+        provider: new IpcProvider({
+          providerId: settings.providerId,
+          baseUrl: settings.baseUrl,
+          onUsage: (turnUsage) => {
+            setUsage((prev) => ({
+              inputTokens: prev.inputTokens + (turnUsage.inputTokens || 0),
+              outputTokens: prev.outputTokens + (turnUsage.outputTokens || 0),
+            }));
+          },
+        }),
         providerConfig: { model: settings.model },
         receipts,
         maxSteps: 10,
@@ -204,8 +221,17 @@ export function useAgentController({ store, settings }: { store: EditorStore; se
 
   const clear = useCallback(() => {
     setEntries([]);
+    setUsage({ inputTokens: 0, outputTokens: 0 });
     proposals.current.clear();
   }, []);
 
-  return { entries, busy, status, connected, send, stop, applyProposal, discardProposal, clear };
+  // Mirrors the harness history window (24 messages / 60k chars).
+  const totalChars = entries.reduce((sum, entry) => {
+    if (entry.kind === 'user' || entry.kind === 'assistant' || entry.kind === 'error') return sum + entry.text.length;
+    if (entry.kind === 'tool') return sum + entry.summary.length + entry.name.length;
+    return sum + entry.summary.length + entry.changes.join('').length;
+  }, 0);
+  const contextPercent = Math.min(100, Math.round(Math.max(entries.length / 24, totalChars / 60_000) * 100));
+
+  return { entries, busy, status, connected, usage, contextPercent, send, stop, applyProposal, discardProposal, clear };
 }

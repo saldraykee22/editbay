@@ -301,7 +301,13 @@ export class IpcProvider implements Provider {
   defaultBaseUrl = '';
   defaultModel = '';
 
-  constructor(private readonly config: { providerId: string; baseUrl?: string }) {}
+  constructor(
+    private readonly config: {
+      providerId: string;
+      baseUrl?: string;
+      onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void;
+    },
+  ) {}
 
   async chat(request: ChatRequest, _config: ProviderConfig): Promise<ChatResponse> {
     const requestId = `llm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -329,6 +335,7 @@ export class IpcProvider implements Provider {
         maxTokens: request.maxTokens,
       });
       if (response.error) throw new Error(response.error);
+      if (response.usage) this.config.onUsage?.(response.usage);
       return {
         text: response.text,
         toolCalls: response.toolCalls,

@@ -23,27 +23,44 @@ const QUICK_PROMPTS = [
   'Put the brand title at the start',
 ];
 
+function formatTokens(count: number): string {
+  if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
+  return String(count);
+}
+
 export function ChatPanel({
   entries,
   busy,
   status,
   connected,
+  providerLabel,
   modelLabel,
+  autoApply,
+  usage,
+  contextPercent,
   onSend,
   onStop,
   onApply,
   onDiscard,
+  onClear,
+  onToggleAutoApply,
   onOpenSettings,
 }: {
   entries: ChatEntry[];
   busy: boolean;
   status: string;
   connected: boolean;
+  providerLabel: string;
   modelLabel: string;
+  autoApply: boolean;
+  usage: { inputTokens: number; outputTokens: number };
+  contextPercent: number;
   onSend: (text: string) => void;
   onStop: () => void;
   onApply: (id: string) => void;
   onDiscard: (id: string) => void;
+  onClear: () => void;
+  onToggleAutoApply: () => void;
   onOpenSettings: () => void;
 }) {
   const [text, setText] = useState('');
@@ -184,6 +201,36 @@ export function ChatPanel({
       </div>
 
       <div className="composer">
+        <div className="agent-meta">
+          <span
+            className={`meta-stat mono ${contextPercent >= 80 ? 'warn' : ''}`.trim()}
+            title="Session context window usage (rolling 24-message / 60k-char budget)"
+          >
+            ctx {contextPercent}%
+          </span>
+          {usage.inputTokens + usage.outputTokens > 0 ? (
+            <span
+              className="meta-stat mono"
+              title={`Input: ${usage.inputTokens} · Output: ${usage.outputTokens}`}
+            >
+              {formatTokens(usage.inputTokens + usage.outputTokens)} tok
+            </span>
+          ) : null}
+          <div style={{ flex: 1 }} />
+          <button
+            type="button"
+            className="meta-btn mono"
+            title={autoApply ? 'Auto-apply edits (click to switch to Review mode)' : 'Review edits before applying (click to switch to Auto)'}
+            onClick={onToggleAutoApply}
+          >
+            {autoApply ? 'auto' : 'review'}
+          </button>
+          {entries.length > 0 ? (
+            <button type="button" className="meta-btn mono" title="Clear chat & reset context" onClick={onClear}>
+              clear
+            </button>
+          ) : null}
+        </div>
         <div className="composer-box">
           <textarea
             ref={inputRef}
@@ -201,11 +248,13 @@ export function ChatPanel({
             <button
               type="button"
               className={`model-pill ${connected ? '' : 'disconnected'}`.trim()}
-              title="Configure model in Settings"
+              title={`${providerLabel} · ${modelLabel} — click to configure`}
               onClick={onOpenSettings}
             >
               <span className={connected ? 'dot-live' : 'dot-warn'} />
-              <span>{modelLabel}</span>
+              <span className="model-pill-provider">{providerLabel}</span>
+              <span className="model-pill-sep">·</span>
+              <span className="model-pill-model">{modelLabel}</span>
             </button>
             <div style={{ flex: 1 }} />
             {busy ? (

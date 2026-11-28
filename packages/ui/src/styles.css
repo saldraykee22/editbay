@@ -1023,8 +1023,43 @@ a {
 
 /* Unified Cursor-style composer box */
 .composer {
-  padding: 10px 12px 12px;
+  padding: 6px 12px 12px;
+  display: grid;
+  gap: 6px;
   background: var(--bg-elev);
+}
+
+.agent-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.meta-stat {
+  white-space: nowrap;
+}
+
+.meta-stat.warn {
+  color: var(--warn);
+}
+
+.meta-btn {
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.meta-btn:hover {
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+  color: var(--text);
 }
 
 .composer-box {
@@ -1068,8 +1103,9 @@ a {
 .model-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 24px;
+  max-width: 220px;
   padding: 0 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -1078,6 +1114,22 @@ a {
   font-size: 11px;
   font-family: var(--font-mono);
   transition: border-color 120ms ease, color 120ms ease;
+}
+
+.model-pill-provider {
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.model-pill-sep {
+  color: var(--text-faint);
+}
+
+.model-pill-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .model-pill:hover {

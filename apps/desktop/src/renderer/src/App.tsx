@@ -385,11 +385,17 @@ export function App() {
                 busy={agent.busy}
                 status={agent.status}
                 connected={agent.connected}
-                modelLabel={agent.connected ? (settings.model.split('/').pop() ?? settings.model) : 'Connect model'}
+                providerLabel={providerPreset(settings.providerId).label.replace(/\s*\(CLI subscription\)/i, ' CLI')}
+                modelLabel={agent.connected ? (settings.model.split('/').pop() ?? settings.model) : 'Not connected'}
+                autoApply={settings.autoApply}
+                usage={agent.usage}
+                contextPercent={agent.contextPercent}
                 onSend={agent.send}
                 onStop={agent.stop}
                 onApply={agent.applyProposal}
                 onDiscard={agent.discardProposal}
+                onClear={agent.clear}
+                onToggleAutoApply={() => setSettings((prev) => ({ ...prev, autoApply: !prev.autoApply }))}
                 onOpenSettings={() => setTab('settings')}
               />
             ) : null}
