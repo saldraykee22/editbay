@@ -97,8 +97,12 @@ export function targetKey(platform, arch) {
 export function assetPatterns(platformTag, extension) {
   const escaped = extension.replace(/\./g, '\\.');
   return {
-    versioned: new RegExp(`^ffmpeg-n\\d+(?:\\.\\d+)*-latest-${platformTag}-lgpl-(?!shared)[\\w.-]*\\.${escaped}$`),
-    master: new RegExp(`^ffmpeg-master-latest-${platformTag}-lgpl\\.${escaped}$`),
+    versioned: new RegExp(
+      `^ffmpeg-n\\d+(?:\\.\\d+)*-(?:latest|\\d+-g[0-9a-f]+)-${platformTag}-lgpl-(?!shared)[\\w.-]*\\.${escaped}$`,
+    ),
+    master: new RegExp(
+      `^ffmpeg-(?:master-latest|N-\\d+-g[0-9a-f]+)-${platformTag}-lgpl(?:-(?!shared)[\\w.-]*)?\\.${escaped}$`,
+    ),
   };
 }
 

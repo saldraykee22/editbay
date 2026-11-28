@@ -127,16 +127,24 @@ function filterPath(filePath: string): string {
   return `'${escapeFilterPath(filePath)}'`;
 }
 
-/** `#RRGGBB`, `#RRGGBBAA` or a plain name -> ffmpeg drawtext colour. */
+/** `#RGB`, `#RRGGBB`, `#RRGGBBAA` or a safe named colour -> ffmpeg drawtext colour. */
 export function toFfmpegColor(color: string | undefined): string {
   if (!color) return 'white';
-  const clean = color.trim().replace(/^#/, '');
+  const trimmed = color.trim();
+  const clean = trimmed.replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    const expanded = clean.split('').map((c) => c + c).join('');
+    return `0x${expanded.toUpperCase()}`;
+  }
   if (/^[0-9a-fA-F]{6}$/.test(clean)) return `0x${clean.toUpperCase()}`;
   if (/^[0-9a-fA-F]{8}$/.test(clean)) {
     const alpha = parseInt(clean.slice(6), 16) / 255;
     return `0x${clean.slice(0, 6).toUpperCase()}@${alpha.toFixed(3)}`;
   }
-  return color;
+  if (/^(?:[a-zA-Z]{2,32}|0x[0-9a-fA-F]{6})(?:@(?:0(?:\.\d+)?|1(?:\.0+)?))?$/.test(trimmed)) {
+    return trimmed;
+  }
+  return 'white';
 }
 
 /* ------------------------------------------------------------------ */

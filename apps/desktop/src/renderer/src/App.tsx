@@ -49,7 +49,9 @@ export function App() {
         const session = EditSession.fromJSON(saved);
         store.load(session.project, null);
       } catch {
-        // corrupt autosave is ignored
+        // Preserve corrupt autosave instead of silently discarding user work.
+        void window.editbay.workspace.write('projects/current.bad.json', saved);
+        setNotice('Corrupt autosave skipped (backed up to projects/current.bad.json)');
       }
     })();
   }, [store]);
@@ -188,12 +190,6 @@ export function App() {
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable);
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-        event.preventDefault();
-        if (event.shiftKey) store.redo();
-        else store.undo();
-        return;
-      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
         void saveProject();
@@ -210,6 +206,12 @@ export function App() {
         return;
       }
       if (typing) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) store.redo();
+        else store.undo();
+        return;
+      }
       if (event.code === 'Space') {
         event.preventDefault();
         if (store.playheadMs >= store.durationMs) store.setPlayhead(0);
@@ -292,15 +294,6 @@ export function App() {
           ) : null}
         </div>
         <Chip>{project.canvas.width}×{project.canvas.height}</Chip>
-        <button
-          type="button"
-          className={`chip chip-btn ${agent.connected ? 'accent' : 'warn'}`}
-          title="Configure model in Settings"
-          onClick={() => setTab('settings')}
-        >
-          <span className={agent.connected ? 'dot-live' : undefined} />
-          {agent.connected ? settings.model.split('/').pop() : 'No model'}
-        </button>
         <div className="titlebar-spacer" />
         {notice ? <Chip tone="accent">{notice}</Chip> : null}
         <Button size="sm" variant="ghost" icon="folder" onClick={importMedia}>
@@ -309,12 +302,6 @@ export function App() {
         <Button size="sm" variant="primary" icon="download" onClick={exportVideo}>
           Export
         </Button>
-        <IconButton
-          icon="settings"
-          title="Settings"
-          active={tab === 'settings'}
-          onClick={() => setTab('settings')}
-        />
       </header>
 
       <div className="workspace">
@@ -327,7 +314,7 @@ export function App() {
             aria-pressed={tab === 'agent'}
             onClick={() => setTab('agent')}
           >
-            <Icon name="sparkles" size={17} />
+            <Icon name="sparkles" size={16} />
           </button>
           <button
             type="button"
@@ -336,7 +323,7 @@ export function App() {
             aria-label="Import media"
             onClick={importMedia}
           >
-            <Icon name="media" size={17} />
+            <Icon name="media" size={16} />
           </button>
           <button
             type="button"
@@ -346,7 +333,7 @@ export function App() {
             aria-pressed={tab === 'brand'}
             onClick={() => setTab('brand')}
           >
-            <Icon name="brand" size={17} />
+            <Icon name="brand" size={16} />
           </button>
           <button
             type="button"
@@ -356,7 +343,18 @@ export function App() {
             aria-pressed={tab === 'skills'}
             onClick={() => setTab('skills')}
           >
-            <Icon name="layers" size={17} />
+            <Icon name="layers" size={16} />
+          </button>
+          <div className="rail-spacer" />
+          <button
+            type="button"
+            className={`rail-btn ${tab === 'settings' ? 'active' : ''}`}
+            title="Settings"
+            aria-label="Settings"
+            aria-pressed={tab === 'settings'}
+            onClick={() => setTab('settings')}
+          >
+            <Icon name="settings" size={16} />
           </button>
         </nav>
 
@@ -387,6 +385,7 @@ export function App() {
                 busy={agent.busy}
                 status={agent.status}
                 connected={agent.connected}
+                modelLabel={agent.connected ? (settings.model.split('/').pop() ?? settings.model) : 'Connect model'}
                 onSend={agent.send}
                 onStop={agent.stop}
                 onApply={agent.applyProposal}

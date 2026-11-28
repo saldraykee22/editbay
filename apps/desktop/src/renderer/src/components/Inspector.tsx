@@ -250,7 +250,7 @@ function TextForm({ store, item, onClose }: { store: EditorStore; item: TextItem
       style: {
         fontSize: Math.max(8, Number(fontSize) || item.style.fontSize),
         color,
-        y: Math.min(1, Math.max(0, Number(y) || item.style.y)),
+        y: Math.min(1, Math.max(0, numberOr(y, item.style.y))),
       },
     });
     onClose();

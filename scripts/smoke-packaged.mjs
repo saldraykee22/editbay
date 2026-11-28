@@ -18,7 +18,7 @@ console.log(
       userData: info.userData,
       ffmpeg: info.ffmpegVersion?.split(' ')[0] ?? null,
       skills: skills.map((entry) => entry.name),
-      hero: text.includes('Say what you want'),
+      hero: text.includes('Import footage') || text.includes('Timeline'),
     },
     null,
     2,

@@ -1,6 +1,6 @@
 {
   "name": "editbay",
-  "version": "0.1.0",
+  "version": "0.2.0-beta.1",
   "private": true,
   "description": "The AI cutting room for brands. Local-first, open-source video studio with an agent harness.",
   "license": "Apache-2.0",

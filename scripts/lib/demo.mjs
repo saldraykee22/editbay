@@ -8,10 +8,27 @@ export function createDemoMedia(dir) {
   const clip2 = resolve(dir, 'pour-shot.mp4');
   const music = resolve(dir, 'bed.mp3');
   const logo = resolve(dir, 'northwind-logo.png');
-  execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=720x1280:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=420:sample_rate=48000', '-t', '5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', clip1]);
-  execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'smptebars=size=720x1280:rate=30', '-t', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', clip2]);
+  // Warm editorial espresso/amber motion gradient instead of harsh test bars.
+  execFileSync('ffmpeg', [
+    '-y', '-v', 'error',
+    '-f', 'lavfi', '-i', 'gradients=s=720x1280:r=30:d=5:n=3:c0=0x16110e:c1=0x3d2415:c2=0x8c5327:speed=0.45:type=radial',
+    '-f', 'lavfi', '-i', 'sine=frequency=420:sample_rate=48000',
+    '-t', '5', '-vf', 'vignette=PI/4',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', clip1,
+  ]);
+  execFileSync('ffmpeg', [
+    '-y', '-v', 'error',
+    '-f', 'lavfi', '-i', 'gradients=s=720x1280:r=30:d=4:n=3:c0=0x0f1419:c1=0x1f2d38:c2=0x4a3423:speed=0.55:type=linear',
+    '-t', '4', '-vf', 'vignette=PI/4',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', clip2,
+  ]);
   execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=48000', '-t', '9', '-c:a', 'libmp3lame', music]);
-  execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=0x5BE9A6:s=200x200', '-frames:v', '1', logo]);
+  execFileSync('ffmpeg', [
+    '-y', '-v', 'error',
+    '-f', 'lavfi', '-i', 'color=c=0x141418:s=200x200',
+    '-vf', 'drawbox=x=8:y=8:w=184:h=184:color=0x3ECF8E@0.85:t=6,drawbox=x=38:y=56:w=124:h=18:color=0xEDEDEF:t=fill,drawbox=x=38:y=92:w=88:h=18:color=0x3ECF8E:t=fill,drawbox=x=38:y=128:w=108:h=18:color=0xEDEDEF@0.55:t=fill',
+    '-frames:v', '1', logo,
+  ]);
   return { clip1, clip2, music, logo };
 }
 

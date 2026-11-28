@@ -55,6 +55,7 @@ describe('mcp config', () => {
   it('maps config onto studio options without empty fields', () => {
     const options = toStudioOptions({ projectPath: resolve(CWD, 'p.json') });
     expect(options.projectPath).toBe(resolve(CWD, 'p.json'));
-    expect(Object.keys(options)).toEqual(['projectPath']);
+    expect(Object.keys(options)).toEqual(['projectPath', 'allowedRoots']);
+    expect(options.allowedRoots).toEqual([resolve(CWD)]);
   });
 });

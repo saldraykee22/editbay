@@ -280,7 +280,7 @@ function fakeChatResponse(req: ChatRequestDTO): ChatResponseDTO {
   if (hasToolResult) {
     return { text: 'Trimmed the opening and added a title card.', toolCalls: [] };
   }
-  const firstClip = /"clipId":\s*"(c_[^"]+)"/.exec(req.messages.map((message) => message.content).join('\n'));
+  const firstClip = /"id":\s*"(c_[^"]+)"/.exec(req.messages.map((message) => message.content).join('\n'));
   const clipId = firstClip?.[1] ?? 'c_tour';
   return {
     text: '',
@@ -290,8 +290,8 @@ function fakeChatResponse(req: ChatRequestDTO): ChatResponseDTO {
         name: 'apply_commands',
         arguments: {
           commands: [
+            { op: 'trim_clip', clipId, inMs: 300, outMs: 2300 },
             { op: 'add_text', text: 'Editbay made this', startMs: 0, durationMs: 2200 },
-            { op: 'add_effect', clipId, effect: { type: 'fade', params: { inMs: 400, outMs: 400 } } },
           ],
         },
       },

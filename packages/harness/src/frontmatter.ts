@@ -17,6 +17,8 @@ export interface ParsedFrontMatter {
 
 const FRONT_MATTER_FENCE = '---';
 const NUMBER_RE = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+const HEX_COLOR_RE = /#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?(?:[0-9a-fA-F]{2})?(?=\s|,|$)/;
+const INLINE_COMMENT_RE = /\s#/;
 
 /** Parse front-matter. Returns null when the text does not start with `---`. */
 export function parseFrontMatter(text: string): ParsedFrontMatter | null {
@@ -301,8 +303,17 @@ function unescapeDoubleQuoted(value: string): string {
 
 function stripInlineComment(value: string): string {
   const trimmed = value.trim();
-  const comment = trimmed.search(/\s#/);
-  return comment === -1 ? trimmed : trimmed.slice(0, comment).trimEnd();
+  let index = trimmed.search(INLINE_COMMENT_RE);
+  while (index !== -1) {
+    const rest = trimmed.slice(index + 1);
+    if (!HEX_COLOR_RE.test(rest)) {
+      return trimmed.slice(0, index).trimEnd();
+    }
+    const next = trimmed.slice(index + 1).search(INLINE_COMMENT_RE);
+    if (next === -1) return trimmed;
+    index = index + 1 + next;
+  }
+  return trimmed;
 }
 
 /* ------------------------------------------------------------------ */

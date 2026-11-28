@@ -230,16 +230,12 @@ export function Stage({
       <div className="stage-viewport" ref={viewportRef}>
         {project.assets.length === 0 ? (
           <div className="stage-empty fade-in">
-            <div className="label">New project</div>
-            <h1>Say what you want. Editbay cuts it.</h1>
-            <p>
-              Import your footage, then describe the edit in the panel on the right. Every change is a validated command — undo
-              always works, and nothing leaves your machine except the text you approve.
-            </p>
+            <h1>Import footage to start editing</h1>
+            <p>Drop video, audio or images, then direct the cut from the Agent panel on the right.</p>
             <button type="button" className="dropzone" onClick={onImport}>
               <IconButton icon="plus" tabIndex={-1} style={{ pointerEvents: 'none' }} />
               <div>
-                <div style={{ color: 'var(--text)' }}>Import video, audio or images</div>
+                <div style={{ color: 'var(--text)', fontWeight: 500 }}>Import media</div>
                 <div className="hint">mp4, mov, mp3, wav, png, jpg</div>
               </div>
             </button>
@@ -276,7 +272,7 @@ export function Stage({
           disabled={project.assets.length === 0}
         />
         <IconButton
-          icon="music"
+          icon={muted ? 'volumeOff' : 'volume'}
           title={muted ? 'Preview audio muted — click to unmute' : 'Preview audio on — click to mute'}
           aria-label={muted ? 'Unmute preview audio' : 'Mute preview audio'}
           active={!muted}

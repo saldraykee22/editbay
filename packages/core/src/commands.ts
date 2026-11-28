@@ -8,6 +8,7 @@
 
 import { describeChanges } from './changes';
 import { createId } from './ids';
+import { validateProject } from './project';
 import {
   clampTransitionOverlapMs,
   clipTimelineDurationMs,
@@ -50,6 +51,8 @@ const MIN_OVERLAY_SCALE = 0.05;
 const MAX_OVERLAY_SCALE = 1;
 const ANIMATIONS: readonly TextAnimation[] = ['none', 'fade', 'rise', 'typewriter'];
 const ALIGNMENTS: readonly TextStyle['align'][] = ['left', 'center', 'right'];
+const SAFE_COLOR_RE =
+  /^(?:#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?(?:[0-9a-fA-F]{2})?|[a-zA-Z]{2,32}(?:@(?:0(?:\.\d+)?|1(?:\.0+)?))?|0x[0-9a-fA-F]{6}(?:@(?:0(?:\.\d+)?|1(?:\.0+)?))?)$/;
 
 /* ------------------------------------------------------------------ */
 /* Small validation helpers                                            */
@@ -162,10 +165,10 @@ function applyStylePatch(
     style.fontWeight = patch.fontWeight;
   }
   if (patch.color !== undefined) {
-    if (typeof patch.color !== 'string' || patch.color.trim() === '') {
-      return errorWith('invalid', 'style.color must be a non-empty string');
+    if (typeof patch.color !== 'string' || !SAFE_COLOR_RE.test(patch.color.trim())) {
+      return errorWith('invalid', 'style.color must be a valid hex or named color');
     }
-    style.color = patch.color;
+    style.color = patch.color.trim();
   }
   if (patch.align !== undefined) {
     if (!ALIGNMENTS.includes(patch.align)) {
@@ -185,7 +188,11 @@ function applyStylePatch(
     if (typeof patch.background !== 'string') {
       return errorWith('invalid', 'style.background must be a string');
     }
-    style.background = patch.background;
+    const bg = patch.background.trim();
+    if (bg !== '' && !SAFE_COLOR_RE.test(bg)) {
+      return errorWith('invalid', 'style.background must be empty or a valid hex/named color');
+    }
+    style.background = bg;
   }
   if (patch.shadow !== undefined) {
     if (typeof patch.shadow !== 'boolean') {
@@ -920,6 +927,13 @@ function normalizeTrack(track: Track): void {
       if (!isFiniteNumber(command.speed) || command.speed < 0.25 || command.speed > 4) {
         return failOutcome('out_of_range', 'speed must be between 0.25 and 4');
       }
+      const nextDuration = clipTimelineDurationMs({ ...location.clip, speed: command.speed });
+      if (nextDuration < MIN_CLIP_MS) {
+        return failOutcome(
+          'out_of_range',
+          `speed ${command.speed} makes clip shorter than ${MIN_CLIP_MS}ms (${nextDuration}ms)`,
+        );
+      }
       location.clip.speed = command.speed;
       return okOutcome();
     }
@@ -1573,6 +1587,16 @@ export function applyCommand(
   }
 
   for (const track of draft.tracks) normalizeTrack(track);
+
+  const problems = validateProject(draft);
+  if (problems.length > 0) {
+    const failure: ApplyFailure = {
+      ok: false,
+      command,
+      error: errorWith('invalid', problems[0]!),
+    };
+    return failure;
+  }
 
   if (contentSignature(project) !== contentSignature(draft)) {
     draft.updatedAt = new Date().toISOString();

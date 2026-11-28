@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, promises as fs } from 'node:fs';
+import { existsSync, mkdirSync, promises as fs, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   EditSession,
   captionsToCommands,
@@ -46,6 +46,12 @@ export interface StudioOptions {
   builtinSkillsDir?: string;
   /** Project name used when a new project file is created. */
   name?: string;
+  /**
+   * Optional allowlist of root directories for media import, caption import,
+   * export and thumbnail output. When set, any path resolving outside these
+   * roots is rejected.
+   */
+  allowedRoots?: string[];
 }
 
 export interface ImportResult {
@@ -100,6 +106,28 @@ function kindFromPath(path: string): Asset['kind'] {
   return 'audio';
 }
 
+function resolveReal(target: string): string {
+  const abs = resolve(target);
+  if (existsSync(abs)) {
+    try {
+      return realpathSync(abs);
+    } catch {
+      return abs;
+    }
+  }
+  const parent = dirname(abs);
+  if (parent === abs) return abs;
+  return join(resolveReal(parent), abs.slice(parent.length).replace(/^[\\/]+/, ''));
+}
+
+function isWithinRoot(candidate: string, root: string): boolean {
+  const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+  const normRoot = process.platform === 'win32' ? root.toLowerCase() : root;
+  if (normCandidate === normRoot) return true;
+  const prefix = normRoot.endsWith(sep) ? normRoot : normRoot + sep;
+  return normCandidate.startsWith(prefix);
+}
+
 /**
  * Headless studio: the same project, commands and renderer as the desktop app,
  * with no UI. Used by the CLI, the MCP server and evaluation runs.
@@ -109,6 +137,7 @@ export class HeadlessStudio {
   readonly workspaceRoot: string;
   readonly skills: FileSkillStore;
   readonly memory: FileMemoryStore;
+  private readonly allowedRoots: string[] | null;
   private session: EditSession;
   private saveTimer: NodeJS.Timeout | null = null;
   /** Saves are serialized through this promise chain (no `.tmp` collisions). */
@@ -119,12 +148,22 @@ export class HeadlessStudio {
   private constructor(options: Required<Pick<StudioOptions, 'projectPath' | 'workspaceRoot'>> & {
     session: EditSession;
     builtinSkillsDir?: string;
+    allowedRoots?: string[];
   }) {
     this.projectPath = options.projectPath;
     this.workspaceRoot = options.workspaceRoot;
+    this.allowedRoots = options.allowedRoots ? options.allowedRoots.map((root) => resolveReal(root)) : null;
     this.session = options.session;
     this.skills = new FileSkillStore({ root: this.workspaceRoot, builtinDir: options.builtinSkillsDir });
     this.memory = new FileMemoryStore(this.workspaceRoot);
+  }
+
+  private assertPathAllowed(targetPath: string, action: string): string {
+    const resolved = isAbsolute(targetPath) ? targetPath : resolve(targetPath);
+    if (!this.allowedRoots) return resolved;
+    const real = resolveReal(resolved);
+    if (this.allowedRoots.some((root) => isWithinRoot(real, root))) return resolved;
+    throw new Error(`Refused to ${action} outside allowed roots: ${targetPath}`);
   }
 
   static async open(options: StudioOptions): Promise<HeadlessStudio> {
@@ -143,7 +182,13 @@ export class HeadlessStudio {
       });
     }
 
-    const studio = new HeadlessStudio({ projectPath, workspaceRoot, session, builtinSkillsDir: options.builtinSkillsDir });
+    const studio = new HeadlessStudio({
+      projectPath,
+      workspaceRoot,
+      session,
+      builtinSkillsDir: options.builtinSkillsDir,
+      allowedRoots: options.allowedRoots,
+    });
     if (!existsSync(projectPath)) await studio.save();
     return studio;
   }
@@ -251,7 +296,7 @@ export class HeadlessStudio {
   async importMedia(paths: string[], options: { trackId?: string; index?: number } = {}): Promise<ImportResult[]> {
     const imported: ImportResult[] = [];
     for (const input of paths) {
-      const path = isAbsolute(input) ? input : resolve(input);
+      const path = this.assertPathAllowed(input, 'import media');
       if (!existsSync(path)) throw new Error(`Media file not found: ${input}`);
       const probe = await probeMedia(path);
       const kind = probe.width && probe.height ? kindFromPath(path) : kindFromPath(path);
@@ -305,7 +350,7 @@ export class HeadlessStudio {
     filePath: string,
     options: ImportCaptionsOptions = {},
   ): Promise<ImportCaptionsResult> {
-    const path = isAbsolute(filePath) ? filePath : resolve(filePath);
+    const path = this.assertPathAllowed(filePath, 'import captions');
     if (!existsSync(path)) {
       throw new Error(`Caption file not found: ${filePath}`);
     }
@@ -354,7 +399,7 @@ export class HeadlessStudio {
     outPath: string,
     options: { quality?: ExportQuality; onProgress?: (progress: ExportProgress) => void } = {},
   ): Promise<ExportReport> {
-    const path = isAbsolute(outPath) ? outPath : resolve(outPath);
+    const path = this.assertPathAllowed(outPath, 'export video');
     mkdirSync(dirname(path), { recursive: true });
     const assetPaths: Record<string, string> = {};
     for (const asset of this.project.assets) assetPaths[asset.id] = asset.uri;
@@ -376,7 +421,7 @@ export class HeadlessStudio {
   async thumbnailFile(assetId: string, outPath: string, atMs = 0): Promise<string> {
     const asset = this.project.assets.find((entry) => entry.id === assetId);
     if (!asset) throw new Error(`Asset not found: ${assetId}`);
-    const path = isAbsolute(outPath) ? outPath : resolve(outPath);
+    const path = this.assertPathAllowed(outPath, 'write thumbnail');
     mkdirSync(dirname(path), { recursive: true });
     await makeThumbnail(asset.uri, path, { atMs });
     return path;

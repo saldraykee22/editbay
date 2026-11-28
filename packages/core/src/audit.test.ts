@@ -143,4 +143,23 @@ describe('audit: session validation', () => {
     const again = EditSession.fromJSON(session.toJSON());
     expect(again.project.name).toBe('Round trip');
   });
+
+  it('rejects set_clip_speed when it shrinks a clip below 100ms (Y-01)', () => {
+    const project = withVideo([{ id: 'c1', assetId: 'v1', inMs: 0, outMs: 300, effects: [] }], [asset('v1', 'video', 2000)]);
+    const clipId = project.tracks[0]!.clips[0]!.id;
+    const result = applyCommand(project, { op: 'set_clip_speed', clipId, speed: 4 });
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects ffmpeg filter injection in text style colors (Y-02)', () => {
+    const project = createEmptyProject('Colors');
+    const result = applyCommand(project, {
+      op: 'add_text',
+      text: 'Hello',
+      startMs: 0,
+      durationMs: 2000,
+      style: { color: "white,drawtext=text='X':x=0:y=0" },
+    });
+    expect(result.ok).toBe(false);
+  });
 });
