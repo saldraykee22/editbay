@@ -84,8 +84,8 @@ export const PROVIDERS: ProviderPreset[] = [
     label: 'Claude Code (CLI subscription)',
     requiresApiKey: false,
     baseUrl: '',
-    defaultModel: 'default',
-    models: ['default', 'sonnet', 'opus', 'haiku'],
+    defaultModel: 'claude-sonnet-4-6',
+    models: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5', 'default'],
     hint: 'Uses your local Claude Code login (Claude Pro/Max) — no API key needed.',
   },
   {

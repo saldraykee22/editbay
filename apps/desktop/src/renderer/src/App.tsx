@@ -385,7 +385,7 @@ export function App() {
                 busy={agent.busy}
                 status={agent.status}
                 connected={agent.connected}
-                providerLabel={providerPreset(settings.providerId).label.replace(/\s*\(CLI subscription\)/i, ' CLI')}
+                providerLabel={providerPreset(settings.providerId).label.replace(/\s*\(CLI subscription\)/i, '')}
                 modelLabel={settings.model.split('/').pop() ?? settings.model}
                 autoApply={settings.autoApply}
                 usage={agent.usage}

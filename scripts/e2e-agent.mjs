@@ -24,7 +24,7 @@ await page.evaluate(() => {
     'editbay.settings.v1',
     JSON.stringify({
       providerId: 'claude-cli',
-      model: 'sonnet',
+      model: 'claude-sonnet-4-6',
       baseUrl: '',
       autoApply: true,
       temperature: 0.4,
